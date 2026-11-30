@@ -1442,10 +1442,12 @@
         return loadProfiles().find(p => p.id === sid) || null;
       });
 
+      const todayStr = new Date().toISOString().split('T')[0];
       const [profileData, setProfileData] = useState(null);
       const [activeTab, setActiveTab] = useState('planning');
       const [viewDate, setViewDate] = useState(() => { const d = new Date(); d.setHours(0,0,0,0); return d; });
-      const [selectedDateStr, setSelectedDateStr] = useState(() => new Date().toISOString().split('T')[0]);
+      const [selectedDateStr, setSelectedDateStr] = useState(todayStr);
+      const [nutritionDateStr, setNutritionDateStr] = useState(todayStr);
       const [calendarView, setCalendarView] = useState('week');
       const [quoteIndex, setQuoteIndex] = useState(0);
       const [expandedVisuals, setExpandedVisuals] = useState({});
@@ -1469,8 +1471,15 @@
       const [geminiApiKey, setGeminiApiKey] = useState(() => localStorage.getItem('lolofit_gemini_api_key') || '');
       const photoInputRef = useRef(null);
 
+      // Point 5: Camera Barcode Scanner state
       const [barcodeInput, setBarcodeInput] = useState('');
       const [isSearchingBarcode, setIsSearchingBarcode] = useState(false);
+      const [isScanningCamera, setIsScanningCamera] = useState(false);
+      const [cameraScanError, setCameraScanError] = useState('');
+      const barcodeVideoRef = useRef(null);
+      const barcodeStreamRef = useRef(null);
+      const barcodeIntervalRef = useRef(null);
+
       const [newProductDraft, setNewProductDraft] = useState({
         name: '',
         brand: '',
@@ -1483,6 +1492,50 @@
         addToPlateNow: true
       });
 
+      // Point 2: Rest Timer state
+      const [restTimer, setRestTimer] = useState({ active: false, remaining: 0, total: 90, label: '' });
+
+      useEffect(() => {
+        if (!restTimer.active) return;
+        const interval = setInterval(() => {
+          setRestTimer(prev => {
+            if (prev.remaining <= 1) {
+              if (navigator.vibrate) navigator.vibrate([120, 60, 120]);
+              return { ...prev, active: false, remaining: 0 };
+            }
+            return { ...prev, remaining: prev.remaining - 1 };
+          });
+        }, 1000);
+        return () => clearInterval(interval);
+      }, [restTimer.active]);
+
+      const startRestTimer = (seconds, label = 'Repos') => {
+        const secs = Math.max(10, Number(seconds) || 90);
+        setRestTimer({ active: true, remaining: secs, total: secs, label });
+      };
+
+      const stopBarcodeCamera = () => {
+        if (barcodeIntervalRef.current) {
+          clearInterval(barcodeIntervalRef.current);
+          barcodeIntervalRef.current = null;
+        }
+        if (barcodeStreamRef.current) {
+          barcodeStreamRef.current.getTracks().forEach(t => t.stop());
+          barcodeStreamRef.current = null;
+        }
+        setIsScanningCamera(false);
+      };
+
+      useEffect(() => {
+        return () => stopBarcodeCamera();
+      }, []);
+
+      useEffect(() => {
+        if (nutritionMode !== 'scanner' && isScanningCamera) {
+          stopBarcodeCamera();
+        }
+      }, [nutritionMode, isScanningCamera]);
+
       useEffect(() => {
         if (!activeProfile) {
           setProfileData(null);
@@ -1490,7 +1543,22 @@
         }
         const raw = localStorage.getItem(`fitcare_data_${activeProfile.id}`);
         if (raw) {
-          setProfileData(JSON.parse(raw));
+          const parsed = JSON.parse(raw);
+          // Migrate legacy mealLogs without date to todayStr
+          if (Array.isArray(parsed.mealLogs)) {
+            let migrated = false;
+            parsed.mealLogs = parsed.mealLogs.map(m => {
+              if (!m.date) {
+                migrated = true;
+                return { ...m, date: todayStr };
+              }
+              return m;
+            });
+            if (migrated) {
+              localStorage.setItem(`fitcare_data_${activeProfile.id}`, JSON.stringify(parsed));
+            }
+          }
+          setProfileData(parsed);
         } else {
           const def = getDefaultProfileData(activeProfile.presetType);
           localStorage.setItem(`fitcare_data_${activeProfile.id}`, JSON.stringify(def));
@@ -1509,6 +1577,7 @@
       };
 
       const handleLockProfile = () => {
+        stopBarcodeCamera();
         sessionStorage.removeItem(ACTIVE_SESSION_KEY);
         setActiveProfile(null);
         setProfileData(null);
@@ -1524,7 +1593,7 @@
       const {
         nightShifts = [],
         customSchedule = {},
-        lastPeriodDate = new Date().toISOString().split('T')[0],
+        lastPeriodDate = todayStr,
         cycleLength = 28,
         waterIntake = 1250,
         stepCount = 10000,
@@ -1536,6 +1605,8 @@
           : { neck: 32, chest: 86, waist: 68, hips: 94, thigh: 53, arm: 26 },
         measurementLogs = [],
         mealLogs = [],
+        favoriteMeals = [],
+        workoutLogs = {},
         calibrationHistory = [],
         customFoodLibrary = [],
         dailyTargets = { calories: 1850, protein: 115, carbs: 200, fat: 60 },
@@ -1582,14 +1653,30 @@
         return mapping;
       }, [viewDate, calendarView, nightShifts, customSchedule, activeProfile?.presetType]);
 
+      // Point 1: Filter meals by date
+      const mealsForSelectedNutritionDate = useMemo(() => {
+        return mealLogs.filter(m => (m.date || todayStr) === nutritionDateStr);
+      }, [mealLogs, nutritionDateStr, todayStr]);
+
+      const mealsForToday = useMemo(() => {
+        return mealLogs.filter(m => (m.date || todayStr) === todayStr);
+      }, [mealLogs, todayStr]);
+
       const nutritionTotals = useMemo(() => {
-        return mealLogs.reduce((acc, m) => ({
+        return mealsForSelectedNutritionDate.reduce((acc, m) => ({
           calories: acc.calories + (Number(m.calories) || 0),
           protein: acc.protein + (Number(m.protein) || 0),
           carbs: acc.carbs + (Number(m.carbs) || 0),
           fat: acc.fat + (Number(m.fat) || 0)
         }), { calories: 0, protein: 0, carbs: 0, fat: 0 });
-      }, [mealLogs]);
+      }, [mealsForSelectedNutritionDate]);
+
+      const todayHeaderTotals = useMemo(() => {
+        return mealsForToday.reduce((acc, m) => ({
+          calories: acc.calories + (Number(m.calories) || 0),
+          protein: acc.protein + (Number(m.protein) || 0)
+        }), { calories: 0, protein: 0 });
+      }, [mealsForToday]);
 
       const fullFoodLibrary = useMemo(() => {
         return [...(customFoodLibrary || []), ...BUILTIN_FOOD_LIBRARY];
@@ -1613,6 +1700,18 @@
           fat: acc.fat + row.fat
         }), { grams: 0, kcal: 0, prot: 0, carbs: 0, fat: 0 });
       }, [plateBuilderItems]);
+
+      // Helper for previous day string
+      const getOffsetDateStr = (baseStr, offsetDays) => {
+        const d = new Date(baseStr + 'T12:00:00');
+        d.setDate(d.getDate() + offsetDays);
+        return d.toISOString().split('T')[0];
+      };
+
+      const yesterdayNutritionStr = useMemo(() => getOffsetDateStr(nutritionDateStr, -1), [nutritionDateStr]);
+      const yesterdayMeals = useMemo(() => {
+        return mealLogs.filter(m => (m.date || todayStr) === yesterdayNutritionStr);
+      }, [mealLogs, yesterdayNutritionStr, todayStr]);
 
       if (!activeProfile || !profileData) {
         return <ProfileLockScreen onUnlock={(prof) => setActiveProfile(prof)} />;
@@ -1638,6 +1737,46 @@
         setExpandedVisuals(prev => ({ ...prev, [exId]: !prev[exId] }));
       };
 
+      // Point 2: Helpers for Progressive Overload set logging
+      const getPreviousExercisePerformance = (exId, beforeDateStr) => {
+        const dates = Object.keys(workoutLogs || {})
+          .filter(d => d < beforeDateStr && workoutLogs[d] && Array.isArray(workoutLogs[d][exId]) && workoutLogs[d][exId].some(s => s.weight || s.reps))
+          .sort((a, b) => b.localeCompare(a));
+        if (dates.length === 0) return null;
+        return { date: dates[0], sets: workoutLogs[dates[0]][exId] };
+      };
+
+      const getExerciseSetsForDate = (ex, dateStr) => {
+        const dayRecord = (workoutLogs && workoutLogs[dateStr]) || {};
+        const existing = dayRecord[ex.id];
+        if (Array.isArray(existing) && existing.length === ex.sets) {
+          return existing;
+        }
+        const prevPerf = getPreviousExercisePerformance(ex.id, dateStr);
+        return Array.from({ length: ex.sets }).map((_, idx) => ({
+          weight: existing?.[idx]?.weight ?? prevPerf?.sets?.[idx]?.weight ?? '',
+          reps: existing?.[idx]?.reps ?? '',
+          done: Boolean(existing?.[idx]?.done)
+        }));
+      };
+
+      const updateExerciseSet = (ex, setIdx, patch, triggerTimerOnDone = false) => {
+        updateData(prev => {
+          const allLogs = { ...(prev.workoutLogs || {}) };
+          const dayLogs = { ...(allLogs[selectedDateStr] || {}) };
+          const currentSets = getExerciseSetsForDate(ex, selectedDateStr).map((s, i) =>
+            i === setIdx ? { ...s, ...patch } : s
+          );
+          dayLogs[ex.id] = currentSets;
+          allLogs[selectedDateStr] = dayLogs;
+          return { ...prev, workoutLogs: allLogs };
+        });
+
+        if (triggerTimerOnDone && patch.done && ex.rest > 0) {
+          startRestTimer(ex.rest, ex.name);
+        }
+      };
+
       const saveMealWithCalibration = () => {
         if (!manualMeal.name) return;
         const finalKcal = Number(manualMeal.calories) || 0;
@@ -1647,6 +1786,7 @@
 
         const newEntry = {
           id: Date.now().toString(),
+          date: nutritionDateStr,
           name: manualMeal.name,
           calories: finalKcal,
           protein: finalProt,
@@ -1688,11 +1828,13 @@
         const autoTitle = plateName.trim() || plateBuilderItems.map(i => `${i.name} (${i.grams}g)`).join(' + ');
         const newEntry = {
           id: Date.now().toString(),
+          date: nutritionDateStr,
           name: autoTitle,
           calories: Math.round(plateTotals.kcal),
           protein: Math.round(plateTotals.prot),
           carbs: Math.round(plateTotals.carbs),
           fat: Math.round(plateTotals.fat),
+          items: plateBuilderItems,
           fromLibrary: true
         };
         updateData(prev => ({
@@ -1704,17 +1846,90 @@
         triggerConfetti();
       };
 
-      const lookupOpenFoodFacts = async (e) => {
-        if (e) e.preventDefault();
-        const code = barcodeInput.trim().split(' ').join('');
+      // Point 3: Save & load Favorite Meals + Copy Yesterday
+      const saveCurrentPlateAsFavorite = () => {
+        if (plateBuilderItems.length === 0) return;
+        const favTitle = plateName.trim() || plateBuilderItems.map(i => `${i.name} (${i.grams}g)`).join(' + ');
+        const favObj = {
+          id: 'fav_' + Date.now(),
+          name: favTitle,
+          calories: Math.round(plateTotals.kcal),
+          protein: Math.round(plateTotals.prot),
+          carbs: Math.round(plateTotals.carbs),
+          fat: Math.round(plateTotals.fat),
+          items: plateBuilderItems
+        };
+        updateData(prev => ({
+          ...prev,
+          favoriteMeals: [favObj, ...(prev.favoriteMeals || [])]
+        }));
+        triggerConfetti();
+      };
+
+      const saveLoggedMealAsFavorite = (meal) => {
+        const exists = (favoriteMeals || []).some(f => f.name === meal.name && f.calories === meal.calories);
+        if (exists) return;
+        const favObj = {
+          id: 'fav_' + Date.now(),
+          name: meal.name,
+          calories: Number(meal.calories) || 0,
+          protein: Number(meal.protein) || 0,
+          carbs: Number(meal.carbs) || 0,
+          fat: Number(meal.fat) || 0,
+          items: meal.items || null
+        };
+        updateData(prev => ({
+          ...prev,
+          favoriteMeals: [favObj, ...(prev.favoriteMeals || [])]
+        }));
+        triggerConfetti();
+      };
+
+      const logFavoriteMealInOneClick = (fav) => {
+        const newEntry = {
+          id: Date.now().toString() + Math.random().toString(36).slice(2, 5),
+          date: nutritionDateStr,
+          name: fav.name,
+          calories: fav.calories,
+          protein: fav.protein,
+          carbs: fav.carbs,
+          fat: fav.fat,
+          items: fav.items || null,
+          fromFavorite: true
+        };
+        updateData(prev => ({
+          ...prev,
+          mealLogs: [newEntry, ...(prev.mealLogs || [])]
+        }));
+        triggerConfetti();
+      };
+
+      const copyYesterdayMeals = () => {
+        if (yesterdayMeals.length === 0) return;
+        const copied = yesterdayMeals.map((m, idx) => ({
+          ...m,
+          id: (Date.now() + idx).toString() + Math.random().toString(36).slice(2, 5),
+          date: nutritionDateStr
+        }));
+        updateData(prev => ({
+          ...prev,
+          mealLogs: [...copied, ...(prev.mealLogs || [])]
+        }));
+        triggerConfetti();
+      };
+
+      // Point 5: OpenFoodFacts Lookup + Live Camera Barcode Scanner
+      const fetchOpenFoodFactsByCode = async (rawCode) => {
+        const code = String(rawCode || '').trim().replace(/\s+/g, '');
         if (!code) return;
+        setBarcodeInput(code);
         setIsSearchingBarcode(true);
         setAiError('');
         try {
           const resp = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json`);
           const json = await resp.json();
           if (json.status !== 1 || !json.product) {
-            throw new Error("Code-barres introuvable sur OpenFoodFacts. Remplis les valeurs ci-dessous !");
+            throw new Error(`Code-barres ${code} introuvable sur OpenFoodFacts. Remplis les valeurs ci-dessous !`);
           }
           const p = json.product;
           const n = p.nutriments || {};
@@ -1730,10 +1945,63 @@
             fat: (Math.round((Number(n.fat_100g) || 0) * 10) / 10).toString(),
             defaultG: '100'
           }));
+          triggerConfetti();
         } catch (err) {
           setAiError(err.message);
         } finally {
           setIsSearchingBarcode(false);
+        }
+      };
+
+      const lookupOpenFoodFacts = async (e) => {
+        if (e) e.preventDefault();
+        await fetchOpenFoodFactsByCode(barcodeInput);
+      };
+
+      const startBarcodeCamera = async () => {
+        setCameraScanError('');
+        setAiError('');
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          setCameraScanError("L'accès caméra n'est pas supporté sur ce navigateur.");
+          return;
+        }
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+            audio: false
+          });
+          barcodeStreamRef.current = stream;
+          setIsScanningCamera(true);
+
+          setTimeout(async () => {
+            if (barcodeVideoRef.current) {
+              barcodeVideoRef.current.srcObject = stream;
+              await barcodeVideoRef.current.play().catch(() => {});
+            }
+
+            if ('BarcodeDetector' in window) {
+              const detector = new window.BarcodeDetector({
+                formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39']
+              });
+              barcodeIntervalRef.current = setInterval(async () => {
+                if (!barcodeVideoRef.current || barcodeVideoRef.current.readyState < 2) return;
+                try {
+                  const codes = await detector.detect(barcodeVideoRef.current);
+                  if (codes && codes.length > 0 && codes[0].rawValue) {
+                    const detectedCode = codes[0].rawValue;
+                    if (navigator.vibrate) navigator.vibrate(40);
+                    stopBarcodeCamera();
+                    fetchOpenFoodFactsByCode(detectedCode);
+                  }
+                } catch {}
+              }, 350);
+            } else {
+              setCameraScanError("Caméra active (détection auto non supportée sur ce navigateur : lis le code affiché et tape les chiffres ci-dessous).");
+            }
+          }, 100);
+        } catch (err) {
+          setCameraScanError("Autorise l'accès à la caméra dans ton navigateur pour scanner le code-barres.");
+          setIsScanningCamera(false);
         }
       };
 
@@ -1847,7 +2115,6 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
               ]
             }));
           } else {
-            // Estimation locale de secours si aucune clé API n'est renseignée : pré-remplit un brouillon modifiable
             const fallback = {
               name: 'Repas analysé (photo)',
               calories: 520,
@@ -1881,6 +2148,12 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
         { id: 'measurements', label: 'Corps', icon: 'ruler' },
         { id: 'summary', label: 'Bilan', icon: 'trophy' }
       ];
+
+      const formatTimerSeconds = (sec) => {
+        const m = Math.floor(sec / 60);
+        const s = sec % 60;
+        return `${m}:${String(s).padStart(2, '0')}`;
+      };
 
       return (
         <div className="max-w-md mx-auto min-h-screen bg-slate-950 text-slate-100 flex flex-col shadow-2xl relative border-x border-slate-900">
@@ -1917,12 +2190,12 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
               <div>
                 <span className="text-[10px] uppercase tracking-wider text-white/75 font-semibold block">Reste aujourd'hui</span>
                 <span className="text-xl font-black text-white">
-                  {Math.max(0, dailyTargets.calories - nutritionTotals.calories)} <span className="text-xs font-normal text-white/80">kcal</span>
+                  {Math.max(0, dailyTargets.calories - todayHeaderTotals.calories)} <span className="text-xs font-normal text-white/80">kcal</span>
                 </span>
               </div>
               <div className="text-right">
                 <span className="text-[10px] text-white/75 block">Protéines</span>
-                <span className="text-sm font-extrabold text-white">{nutritionTotals.protein} / {dailyTargets.protein}g</span>
+                <span className="text-sm font-extrabold text-white">{todayHeaderTotals.protein} / {dailyTargets.protein}g</span>
               </div>
             </div>
           </header>
@@ -2036,7 +2309,6 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
                     </button>
                   </div>
 
-                  {/* SÉLECTEUR DE SÉANCE LIBRE POUR LE JOUR SÉLECTIONNÉ */}
                   <div className="space-y-1.5">
                     <label className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5">
                       <Icon name="sliders-horizontal" className="w-3.5 h-3.5 text-pink-400" />
@@ -2065,7 +2337,7 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
                       <div className="bg-slate-950 rounded-xl p-3 border border-slate-800 flex items-center justify-between">
                         <div>
                           <span className="text-xs font-bold text-slate-200 block">{activeWorkout.title}</span>
-                          <span className="text-[11px] text-slate-400">{activeWorkout.exercises.length} exercices avec schémas visuels</span>
+                          <span className="text-[11px] text-slate-400">{activeWorkout.exercises.length} exercices avec suivi charges & chrono</span>
                         </div>
                         <button onClick={() => setActiveTab('workout')} className="bg-gradient-to-r from-pink-500 to-purple-500 text-white text-xs font-bold px-3.5 py-2 rounded-xl shadow-md">
                           Ouvrir
@@ -2077,11 +2349,11 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
               </div>
             )}
 
-            {/* TAB 2: WORKOUT AVEC CHANGEMENT RAPIDE & VISUELS BIOMÉCANIQUES */}
+            {/* TAB 2: WORKOUT AVEC PROGRESSIVE OVERLOAD (KG x REPS) & CHRONO DE REPOS */}
             {activeTab === 'workout' && (
               <div className="space-y-4 animate-fadeIn">
                 <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3 flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-bold text-slate-400 shrink-0">Séance du jour :</span>
+                  <span className="text-[11px] font-bold text-slate-400 shrink-0">Séance du {selectedDateStr.slice(5).split('-').reverse().join('/')} :</span>
                   <select
                     value={customSchedule[selectedDateStr] || (activeWorkout ? activeWorkout.id : 'REST')}
                     onChange={(e) => handleSelectSessionForDate(selectedDateStr, e.target.value)}
@@ -2093,6 +2365,37 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
                     <option value="REST">Repos / Récupération</option>
                   </select>
                 </div>
+
+                {/* Minuteur de repos actif en direct */}
+                {restTimer.active && (
+                  <div className="bg-gradient-to-r from-indigo-950 via-purple-950 to-slate-900 border border-pink-500/50 rounded-2xl p-3.5 shadow-xl flex items-center justify-between animate-fadeIn">
+                    <div className="flex items-center gap-3">
+                      <div className="w-11 h-11 rounded-2xl bg-pink-500/20 border border-pink-500/40 flex items-center justify-center">
+                        <Icon name="timer" className="w-5 h-5 text-pink-400 animate-pulse" />
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-pink-300 block">Repos en cours • {restTimer.label}</span>
+                        <span className="text-2xl font-black font-mono text-white">{formatTimerSeconds(restTimer.remaining)}</span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setRestTimer(prev => ({ ...prev, remaining: prev.remaining + 15 }))}
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 border border-slate-700"
+                      >
+                        +15s
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRestTimer({ active: false, remaining: 0, total: 90, label: '' })}
+                        className="px-2.5 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-xs font-bold text-rose-300 border border-rose-500/40"
+                      >
+                        Passer
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {activeWorkout ? (
                   <>
@@ -2120,7 +2423,14 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
 
                     <div className="space-y-3">
                       {activeWorkout.exercises.map((ex, idx) => {
-                        const isVisOpen = expandedVisuals[ex.id] !== false;
+                        const isVisOpen = expandedVisuals[ex.id] === true;
+                        const setsData = getExerciseSetsForDate(ex, selectedDateStr);
+                        const prevPerf = getPreviousExercisePerformance(ex.id, selectedDateStr);
+                        const bestPrevSet = prevPerf?.sets?.reduce((best, cur) => {
+                          const w = parseFloat(cur.weight) || 0;
+                          return w > (parseFloat(best?.weight) || 0) ? cur : best;
+                        }, null);
+
                         return (
                           <div key={ex.id} className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3 shadow-md">
                             <div className="flex items-start justify-between gap-2">
@@ -2129,17 +2439,99 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
                                 <h3 className="font-bold text-slate-100 text-sm">{ex.name}</h3>
                                 <p className="text-xs text-slate-400">{ex.sets} séries × {ex.reps} reps • Repos {ex.rest}s</p>
                               </div>
-                              <button
-                                onClick={() => toggleVisual(ex.id)}
-                                className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[10px] font-bold text-pink-300 hover:border-pink-500/40 shrink-0"
-                              >
-                                {isVisOpen ? 'Masquer visuel' : 'Voir visuel'}
-                              </button>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {ex.rest > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => startRestTimer(ex.rest, ex.name)}
+                                    title="Lancer le chrono de repos"
+                                    className="px-2 py-1 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-[10px] font-bold text-indigo-300 hover:bg-indigo-500/25 flex items-center gap-1"
+                                  >
+                                    <Icon name="timer" className="w-3 h-3" /> {ex.rest}s
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => toggleVisual(ex.id)}
+                                  className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[10px] font-bold text-pink-300 hover:border-pink-500/40"
+                                >
+                                  {isVisOpen ? 'Masquer' : 'Schéma'}
+                                </button>
+                              </div>
                             </div>
+
+                            {/* Rappel performance précédente (Progressive Overload) */}
+                            {prevPerf && bestPrevSet && (bestPrevSet.weight || bestPrevSet.reps) && (
+                              <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-1.5 flex items-center justify-between text-[11px]">
+                                <span className="text-amber-300 font-semibold flex items-center gap-1.5">
+                                  <Icon name="history" className="w-3.5 h-3.5" /> Dernière fois ({prevPerf.date.slice(5).split('-').reverse().join('/')}) :
+                                </span>
+                                <span className="font-extrabold text-white">
+                                  {bestPrevSet.weight ? `${bestPrevSet.weight} kg` : ''} {bestPrevSet.reps ? `× ${bestPrevSet.reps} reps` : ''}
+                                </span>
+                              </div>
+                            )}
 
                             {isVisOpen && (
                               <ExerciseVisualGuide type={ex.visual} target={ex.target} />
                             )}
+
+                            {/* Tableau interactif des séries : Poids (kg) x Reps + Validation */}
+                            <div className="space-y-1.5 pt-1">
+                              <div className="grid grid-cols-12 gap-1.5 text-[10px] font-bold text-slate-400 px-1">
+                                <span className="col-span-2">Série</span>
+                                <span className="col-span-4 text-center">Charge (kg)</span>
+                                <span className="col-span-4 text-center">Reps ({ex.reps})</span>
+                                <span className="col-span-2 text-center">OK</span>
+                              </div>
+                              {setsData.map((s, sIdx) => (
+                                <div
+                                  key={sIdx}
+                                  className={`grid grid-cols-12 gap-1.5 items-center rounded-xl p-1.5 border transition ${
+                                    s.done
+                                      ? 'bg-emerald-950/35 border-emerald-500/40'
+                                      : 'bg-slate-950/90 border-slate-800/90'
+                                  }`}
+                                >
+                                  <span className="col-span-2 text-xs font-extrabold text-slate-300 pl-1.5">#{sIdx + 1}</span>
+                                  <div className="col-span-4">
+                                    <input
+                                      type="number"
+                                      step="0.5"
+                                      min="0"
+                                      placeholder={prevPerf?.sets?.[sIdx]?.weight || 'kg'}
+                                      value={s.weight}
+                                      onChange={(e) => updateExerciseSet(ex, sIdx, { weight: e.target.value })}
+                                      className="w-full bg-slate-900 border border-slate-700 focus:border-pink-500 rounded-lg px-2 py-1.5 text-xs font-bold text-white text-center font-mono focus:outline-none"
+                                    />
+                                  </div>
+                                  <div className="col-span-4">
+                                    <input
+                                      type="number"
+                                      step="1"
+                                      min="0"
+                                      placeholder={prevPerf?.sets?.[sIdx]?.reps || ex.reps.split('-')[0]}
+                                      value={s.reps}
+                                      onChange={(e) => updateExerciseSet(ex, sIdx, { reps: e.target.value })}
+                                      className="w-full bg-slate-900 border border-slate-700 focus:border-pink-500 rounded-lg px-2 py-1.5 text-xs font-bold text-white text-center font-mono focus:outline-none"
+                                    />
+                                  </div>
+                                  <div className="col-span-2 flex justify-center">
+                                    <button
+                                      type="button"
+                                      onClick={() => updateExerciseSet(ex, sIdx, { done: !s.done }, !s.done)}
+                                      className={`w-8 h-8 rounded-lg flex items-center justify-center transition active:scale-90 ${
+                                        s.done
+                                          ? 'bg-emerald-500 text-slate-950 shadow-md'
+                                          : 'bg-slate-800 text-slate-400 hover:text-white border border-slate-700'
+                                      }`}
+                                    >
+                                      <Icon name="check" className="w-4 h-4" />
+                                    </button>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
 
                             <div className="bg-slate-950 rounded-xl p-2.5 border border-slate-800/80 text-xs text-slate-300 flex items-start gap-2">
                               <Icon name="info" className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
@@ -2186,18 +2578,67 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
               </div>
             )}
 
-            {/* TAB 4: NUTRITION */}
+            {/* TAB 4: NUTRITION (POINTS 1, 3 & 5) */}
             {activeTab === 'nutrition' && (
               <div className="space-y-4 animate-fadeIn">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h2 className="text-base font-extrabold text-white flex items-center gap-2">
-                      <Icon name="utensils" className="w-4 h-4 text-pink-400" /> Bibliothèque & Macros
-                    </h2>
-                    <p className="text-[11px] text-slate-400">{fullFoodLibrary.length} aliments disponibles • Calcul au gramme près</p>
+                {/* Point 1: Sélecteur de journée nutritionnelle */}
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3 flex items-center justify-between shadow-md">
+                  <button
+                    type="button"
+                    onClick={() => setNutritionDateStr(getOffsetDateStr(nutritionDateStr, -1))}
+                    className="p-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-300 hover:text-white"
+                  >
+                    <Icon name="chevron-left" className="w-4 h-4" />
+                  </button>
+
+                  <div className="text-center">
+                    <span className="text-[10px] uppercase tracking-wider font-bold text-pink-400 block">
+                      {nutritionDateStr === todayStr ? "Aujourd'hui" : nutritionDateStr === getOffsetDateStr(todayStr, -1) ? 'Hier' : 'Journal Nutrition'}
+                    </span>
+                    <div className="flex items-center justify-center gap-1.5 mt-0.5">
+                      <input
+                        type="date"
+                        value={nutritionDateStr}
+                        onChange={(e) => e.target.value && setNutritionDateStr(e.target.value)}
+                        className="bg-transparent text-xs font-extrabold text-white text-center focus:outline-none"
+                      />
+                      {nutritionDateStr !== todayStr && (
+                        <button
+                          type="button"
+                          onClick={() => setNutritionDateStr(todayStr)}
+                          className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-pink-500/20 text-pink-300 border border-pink-500/40"
+                        >
+                          Aujourd'hui
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <span className="text-[10px] font-bold px-2.5 py-1 rounded-xl bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                    100% Instantané
+
+                  <button
+                    type="button"
+                    onClick={() => setNutritionDateStr(getOffsetDateStr(nutritionDateStr, 1))}
+                    className="p-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-300 hover:text-white"
+                  >
+                    <Icon name="chevron-right" className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Résumé Calories & Macros du jour sélectionné */}
+                <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3 flex items-center justify-between text-xs">
+                  <div>
+                    <span className="text-[10px] text-slate-400 block">Calories consommées</span>
+                    <span className="text-base font-black text-white">
+                      {nutritionTotals.calories} <span className="text-xs font-normal text-slate-400">/ {dailyTargets.calories} kcal</span>
+                    </span>
+                  </div>
+                  <span className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold ${
+                    nutritionTotals.calories <= dailyTargets.calories
+                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                      : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                  }`}>
+                    {nutritionTotals.calories <= dailyTargets.calories
+                      ? `Reste ${dailyTargets.calories - nutritionTotals.calories} kcal`
+                      : `+${nutritionTotals.calories - dailyTargets.calories} kcal`}
                   </span>
                 </div>
 
@@ -2205,6 +2646,54 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
                   <MacroRing value={nutritionTotals.protein} max={dailyTargets.protein} label="Protéines" unit="g" strokeColor="#ec4899" textColor="text-pink-400" />
                   <MacroRing value={nutritionTotals.carbs} max={dailyTargets.carbs} label="Glucides" unit="g" strokeColor="#f59e0b" textColor="text-amber-400" />
                   <MacroRing value={nutritionTotals.fat} max={dailyTargets.fat} label="Lipides" unit="g" strokeColor="#10b981" textColor="text-emerald-400" />
+                </div>
+
+                {/* Point 3: Favoris en 1 clic & Copier hier */}
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-extrabold text-amber-300 flex items-center gap-1.5">
+                      <Icon name="star" className="w-3.5 h-3.5 text-amber-400" /> Repas Favoris & Raccourcis
+                    </span>
+                    {yesterdayMeals.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={copyYesterdayMeals}
+                        className="px-2.5 py-1 rounded-lg bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/40 text-purple-200 text-[10px] font-bold flex items-center gap-1 transition active:scale-95"
+                      >
+                        <Icon name="copy" className="w-3 h-3" />
+                        <span>Copier la veille ({yesterdayMeals.length})</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {favoriteMeals.length > 0 ? (
+                    <div className="flex gap-2 overflow-x-auto pb-1">
+                      {favoriteMeals.map(fav => (
+                        <div key={fav.id} className="shrink-0 bg-slate-950 border border-amber-500/30 rounded-xl p-2.5 flex items-center gap-2 max-w-[230px]">
+                          <button
+                            type="button"
+                            onClick={() => logFavoriteMealInOneClick(fav)}
+                            className="text-left min-w-0 flex-1"
+                          >
+                            <span className="text-[11px] font-bold text-white block truncate">+ {fav.name}</span>
+                            <span className="text-[10px] text-amber-300 font-semibold">{fav.calories} kcal • {fav.protein}g P</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updateData(prev => ({ ...prev, favoriteMeals: (prev.favoriteMeals || []).filter(f => f.id !== fav.id) }))}
+                            title="Retirer des favoris"
+                            className="text-slate-500 hover:text-rose-400 p-1"
+                          >
+                            <Icon name="x" className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[10px] text-slate-400">
+                      Astuce : clique sur l'étoile ★ d'un repas ci-dessous ou enregistre une assiette composée pour l'ajouter ici en 1 clic.
+                    </p>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-4 gap-1 bg-slate-900 p-1.5 rounded-2xl border border-slate-800">
@@ -2227,7 +2716,7 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
                     className={`py-2 px-1.5 rounded-xl text-[10px] font-extrabold flex items-center justify-center gap-1 transition ${nutritionMode === 'scanner' ? 'bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}
                   >
                     <Icon name="scan-barcode" className="w-3.5 h-3.5" />
-                    <span className="truncate">+ Paquet</span>
+                    <span className="truncate">Scan Code</span>
                   </button>
                   <button
                     onClick={() => { setNutritionMode('manual'); setAiError(''); }}
@@ -2246,7 +2735,17 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
                           <span className="text-xs font-extrabold text-pink-300 flex items-center gap-1.5">
                             <Icon name="utensils" className="w-3.5 h-3.5" /> Assiette en cours ({plateBuilderItems.length} ingrédient{plateBuilderItems.length > 1 ? 's' : ''})
                           </span>
-                          <button onClick={() => setPlateBuilderItems([])} className="text-[10px] text-slate-400 hover:text-rose-400 font-bold">Vider</button>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={saveCurrentPlateAsFavorite}
+                              title="Enregistrer en favori"
+                              className="text-[10px] text-amber-300 hover:text-amber-200 font-bold flex items-center gap-1 bg-amber-500/15 px-2 py-0.5 rounded-lg border border-amber-500/30"
+                            >
+                              <Icon name="star" className="w-3 h-3" /> Favori
+                            </button>
+                            <button onClick={() => setPlateBuilderItems([])} className="text-[10px] text-slate-400 hover:text-rose-400 font-bold">Vider</button>
+                          </div>
                         </div>
 
                         <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
@@ -2558,39 +3057,78 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
                   </div>
                 )}
 
+                {/* Point 5: Caméra directe + Saisie code-barres OpenFoodFacts */}
                 {nutritionMode === 'scanner' && (
                   <div className="bg-slate-900 border border-cyan-500/30 rounded-2xl p-4 space-y-4 animate-fadeIn shadow-lg">
                     <div>
                       <h3 className="text-xs font-extrabold text-white flex items-center gap-1.5">
-                        <Icon name="scan-barcode" className="w-4 h-4 text-cyan-400" /> Ajouter un produit acheté en magasin
+                        <Icon name="scan-barcode" className="w-4 h-4 text-cyan-400" /> Scanner un code-barres en direct
                       </h3>
                       <p className="text-[10px] text-slate-400 mt-0.5">
-                        Enregistre ses macros pour 100g une seule fois : il restera dans ta bibliothèque à vie !
+                        Vise le code-barres avec ta caméra pour charger automatiquement ses macros OpenFoodFacts.
                       </p>
                     </div>
 
-                    <form onSubmit={lookupOpenFoodFacts} className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2">
-                      <label className="text-[10px] font-bold text-cyan-300 uppercase block">
-                        1. Recherche auto par code-barres
-                      </label>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          value={barcodeInput}
-                          onChange={(e) => setBarcodeInput(e.target.value)}
-                          placeholder="Chiffres sous le code-barres"
-                          className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono focus:border-cyan-400 focus:outline-none"
-                        />
-                        <button
-                          type="submit"
-                          disabled={isSearchingBarcode}
-                          className="bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold text-xs px-3 py-2 rounded-xl shrink-0"
-                        >
-                          {isSearchingBarcode ? '...' : 'Chercher'}
-                        </button>
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-bold text-cyan-300 uppercase">1. Scan Caméra Direct</span>
+                        {!isScanningCamera ? (
+                          <button
+                            type="button"
+                            onClick={startBarcodeCamera}
+                            className="bg-gradient-to-r from-cyan-500 to-blue-600 text-white font-extrabold text-xs px-3 py-1.5 rounded-xl flex items-center gap-1.5 shadow active:scale-95"
+                          >
+                            <Icon name="camera" className="w-3.5 h-3.5" />
+                            <span>Ouvrir la caméra</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={stopBarcodeCamera}
+                            className="bg-rose-500/20 border border-rose-500/40 text-rose-300 font-bold text-xs px-3 py-1.5 rounded-xl"
+                          >
+                            Fermer caméra
+                          </button>
+                        )}
                       </div>
-                    </form>
+
+                      {isScanningCamera && (
+                        <div className="relative rounded-xl overflow-hidden border-2 border-cyan-400/70 bg-black">
+                          <video ref={barcodeVideoRef} playsInline muted className="w-full h-44 object-cover" />
+                          <div className="absolute inset-x-6 top-1/2 -translate-y-1/2 h-0.5 bg-rose-500 shadow-[0_0_8px_#f43f5e]" />
+                          <span className="absolute bottom-2 left-1/2 -translate-x-1/2 bg-black/70 text-cyan-200 text-[10px] font-bold px-2.5 py-0.5 rounded-full">
+                            Place le code-barres sur la ligne rouge
+                          </span>
+                        </div>
+                      )}
+
+                      {cameraScanError && (
+                        <p className="text-[10px] text-amber-300 bg-amber-950/40 border border-amber-500/30 rounded-lg p-2">
+                          {cameraScanError}
+                        </p>
+                      )}
+
+                      <form onSubmit={lookupOpenFoodFacts} className="pt-1">
+                        <label className="text-[10px] text-slate-400 block mb-1">Ou saisis les chiffres sous le code-barres :</label>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={barcodeInput}
+                            onChange={(e) => setBarcodeInput(e.target.value)}
+                            placeholder="Ex: 3017620422003"
+                            className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono focus:border-cyan-400 focus:outline-none"
+                          />
+                          <button
+                            type="submit"
+                            disabled={isSearchingBarcode}
+                            className="bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold text-xs px-3 py-2 rounded-xl shrink-0"
+                          >
+                            {isSearchingBarcode ? '...' : 'Chercher'}
+                          </button>
+                        </div>
+                      </form>
+                    </div>
 
                     {aiError && (
                       <div className="bg-amber-950/50 border border-amber-500/40 rounded-xl p-2.5 text-[11px] text-amber-200">
@@ -2687,31 +3225,54 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
                   </div>
                 )}
 
+                {/* Liste des repas filtrée pour nutritionDateStr */}
                 <div className="space-y-2 pt-1">
                   <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-                    Repas enregistrés aujourd'hui ({mealLogs.length})
+                    Repas du {nutritionDateStr.slice(5).split('-').reverse().join('/')} ({mealsForSelectedNutritionDate.length})
                   </span>
-                  {mealLogs.map(meal => (
-                    <div key={meal.id} className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3 flex justify-between items-center text-xs">
-                      <div className="min-w-0 pr-2">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-bold text-slate-100 truncate">{meal.name}</span>
-                          {meal.fromLibrary && (
-                            <span className="text-[9px] bg-emerald-500/20 text-emerald-300 px-1.5 py-0.5 rounded font-bold shrink-0">Bibliothèque</span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-slate-400 mt-0.5">
-                          <strong className="text-white">{meal.calories} kcal</strong> • {meal.protein}g P • {meal.carbs || 0}g G • {meal.fat || 0}g L
-                        </p>
-                      </div>
-                      <button
-                        onClick={() => updateData(prev => ({ ...prev, mealLogs: prev.mealLogs.filter(m => m.id !== meal.id) }))}
-                        className="p-2 text-slate-500 hover:text-rose-400 shrink-0"
-                      >
-                        <Icon name="trash-2" className="w-4 h-4" />
-                      </button>
+                  {mealsForSelectedNutritionDate.length === 0 && (
+                    <div className="bg-slate-900/50 border border-slate-800/80 rounded-2xl p-4 text-center text-xs text-slate-500">
+                      Aucun repas enregistré pour cette journée.
                     </div>
-                  ))}
+                  )}
+                  {mealsForSelectedNutritionDate.map(meal => {
+                    const isFav = (favoriteMeals || []).some(f => f.name === meal.name && f.calories === meal.calories);
+                    return (
+                      <div key={meal.id} className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3 flex justify-between items-center text-xs">
+                        <div className="min-w-0 pr-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-bold text-slate-100 truncate">{meal.name}</span>
+                            {meal.fromLibrary && (
+                              <span className="text-[9px] bg-emerald-500/20 text-emerald-300 px-1.5 py-0.5 rounded font-bold shrink-0">Bibliothèque</span>
+                            )}
+                            {meal.fromFavorite && (
+                              <span className="text-[9px] bg-amber-500/20 text-amber-300 px-1.5 py-0.5 rounded font-bold shrink-0">Favori</span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-400 mt-0.5">
+                            <strong className="text-white">{meal.calories} kcal</strong> • {meal.protein}g P • {meal.carbs || 0}g G • {meal.fat || 0}g L
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => saveLoggedMealAsFavorite(meal)}
+                            title={isFav ? 'Déjà dans tes favoris' : 'Ajouter aux favoris'}
+                            className={`p-2 transition ${isFav ? 'text-amber-400' : 'text-slate-500 hover:text-amber-300'}`}
+                          >
+                            <Icon name="star" className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updateData(prev => ({ ...prev, mealLogs: prev.mealLogs.filter(m => m.id !== meal.id) }))}
+                            className="p-2 text-slate-500 hover:text-rose-400"
+                          >
+                            <Icon name="trash-2" className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -2871,9 +3432,9 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
                   currentWeight={weight}
                   currentMeasurements={measurements}
                   onSaveSnapshot={() => {
-                    const todayStr = new Date().toISOString().split('T')[0];
+                    const snapDate = new Date().toISOString().split('T')[0];
                     const snap = {
-                      date: todayStr,
+                      date: snapDate,
                       weight: Number(weight) || 0,
                       neck: Number(measurements.neck) || 0,
                       chest: Number(measurements.chest) || 0,
@@ -2883,7 +3444,7 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
                       arm: Number(measurements.arm) || 0
                     };
                     updateData(prev => {
-                      const existing = (prev.measurementLogs || []).filter(l => l.date !== todayStr);
+                      const existing = (prev.measurementLogs || []).filter(l => l.date !== snapDate);
                       return { ...prev, measurementLogs: [...existing, snap] };
                     });
                     triggerConfetti();
@@ -2939,8 +3500,8 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
                     <p className="text-2xl font-black text-emerald-400">{stepCount.toLocaleString('fr-FR')}</p>
                   </div>
                   <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-1">
-                    <span className="text-[10px] text-slate-400 uppercase font-semibold">Repas Calibrés IA</span>
-                    <p className="text-2xl font-black text-purple-400">{calibrationHistory.length}</p>
+                    <span className="text-[10px] text-slate-400 uppercase font-semibold">Repas Favoris</span>
+                    <p className="text-2xl font-black text-purple-400">{favoriteMeals.length}</p>
                   </div>
                   <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-1">
                     <span className="text-[10px] text-slate-400 uppercase font-semibold">Série Active</span>
