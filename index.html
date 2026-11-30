@@ -19,6 +19,7 @@
     }
   </script>
   <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
   <style>
     @keyframes fadeIn {
@@ -1299,6 +1300,11 @@
       const photoInputRef = useRef(null);
 
       const [barcodeInput, setBarcodeInput] = useState('');
+      const [isCameraScanning, setIsCameraScanning] = useState(false);
+      const [cameraStatusMsg, setCameraStatusMsg] = useState('');
+      const barcodeVideoRef = useRef(null);
+      const zxingReaderRef = useRef(null);
+      const scanStreamRef = useRef(null);
       const [isSearchingBarcode, setIsSearchingBarcode] = useState(false);
       const [newProductDraft, setNewProductDraft] = useState({
         name: '',
@@ -1533,17 +1539,43 @@
         triggerConfetti();
       };
 
-      const lookupOpenFoodFacts = async (e) => {
-        if (e) e.preventDefault();
-        const code = barcodeInput.trim().split(' ').join('');
-        if (!code) return;
+      const stopBarcodeCamera = () => {
+        try {
+          if (zxingReaderRef.current && typeof zxingReaderRef.current.reset === 'function') {
+            zxingReaderRef.current.reset();
+          }
+        } catch {}
+        zxingReaderRef.current = null;
+
+        if (scanStreamRef.current) {
+          scanStreamRef.current.getTracks().forEach(t => t.stop());
+          scanStreamRef.current = null;
+        }
+        if (barcodeVideoRef.current) {
+          barcodeVideoRef.current.srcObject = null;
+        }
+        setIsCameraScanning(false);
+        setCameraStatusMsg('');
+      };
+
+      useEffect(() => {
+        if (nutritionMode !== 'scanner') {
+          stopBarcodeCamera();
+        }
+        return () => stopBarcodeCamera();
+      }, [nutritionMode]);
+
+      const triggerBarcodeLookupWithCode = async (rawCode) => {
+        const cleaned = String(rawCode || '').replace(/\D/g, '');
+        if (!cleaned) return;
+        setBarcodeInput(cleaned);
         setIsSearchingBarcode(true);
         setAiError('');
         try {
-          const resp = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json`);
+          const resp = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(cleaned)}.json`);
           const json = await resp.json();
           if (json.status !== 1 || !json.product) {
-            throw new Error("Code-barres introuvable sur OpenFoodFacts. Remplis les valeurs ci-dessous !");
+            throw new Error(`Code ${cleaned} introuvable sur OpenFoodFacts. Remplis les valeurs ci-dessous !`);
           }
           const p = json.product;
           const n = p.nutriments || {};
@@ -1564,6 +1596,93 @@
         } finally {
           setIsSearchingBarcode(false);
         }
+      };
+
+      const startBarcodeCamera = async () => {
+        setAiError('');
+        setCameraStatusMsg('Ouverture de la caméra arrière...');
+        stopBarcodeCamera();
+        setIsCameraScanning(true);
+
+        try {
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            throw new Error("Caméra non disponible sur ce navigateur (vérifie que la page est bien en HTTPS).");
+          }
+
+          // Try native BarcodeDetector first when supported (fast & hardware accelerated)
+          if ('BarcodeDetector' in window) {
+            const stream = await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+              audio: false
+            });
+            scanStreamRef.current = stream;
+            if (barcodeVideoRef.current) {
+              barcodeVideoRef.current.srcObject = stream;
+              await barcodeVideoRef.current.play();
+            }
+
+            const detector = new window.BarcodeDetector({
+              formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39']
+            });
+            setCameraStatusMsg('Cadre le code-barres dans la zone...');
+
+            let active = true;
+            const pollFrame = async () => {
+              if (!active || !barcodeVideoRef.current) return;
+              try {
+                if (barcodeVideoRef.current.readyState >= 2) {
+                  const barcodes = await detector.detect(barcodeVideoRef.current);
+                  if (barcodes && barcodes.length > 0 && barcodes[0].rawValue) {
+                    active = false;
+                    const foundCode = barcodes[0].rawValue.replace(/\D/g, '');
+                    stopBarcodeCamera();
+                    if (foundCode) {
+                      await triggerBarcodeLookupWithCode(foundCode);
+                    }
+                    return;
+                  }
+                }
+              } catch {}
+              if (active) {
+                requestAnimationFrame(pollFrame);
+              }
+            };
+            requestAnimationFrame(pollFrame);
+            return;
+          }
+
+          // Fallback to ZXing browser reader (works across iOS Safari, Chrome, Android)
+          if (window.ZXing && window.ZXing.BrowserMultiFormatReader) {
+            const reader = new window.ZXing.BrowserMultiFormatReader();
+            zxingReaderRef.current = reader;
+            setCameraStatusMsg('Cadre le code-barres dans la zone...');
+
+            await reader.decodeFromConstraints(
+              { video: { facingMode: { ideal: 'environment' } }, audio: false },
+              barcodeVideoRef.current,
+              async (result, err) => {
+                if (result && result.getText) {
+                  const foundCode = result.getText().replace(/\D/g, '');
+                  stopBarcodeCamera();
+                  if (foundCode) {
+                    await triggerBarcodeLookupWithCode(foundCode);
+                  }
+                }
+              }
+            );
+            return;
+          }
+
+          throw new Error("Lecteur code-barres non chargé. Saisis les chiffres manuellement.");
+        } catch (err) {
+          stopBarcodeCamera();
+          setAiError(err.message || "Impossible d'accéder à la caméra. Autorise l'accès caméra dans les réglages du téléphone.");
+        }
+      };
+
+      const lookupOpenFoodFacts = async (e) => {
+        if (e) e.preventDefault();
+        await triggerBarcodeLookupWithCode(barcodeInput);
       };
 
       const saveScannedProductToLibrary = (e) => {
@@ -2398,11 +2517,55 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
                       </p>
                     </div>
 
-                    <form onSubmit={lookupOpenFoodFacts} className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2">
-                      <label className="text-[10px] font-bold text-cyan-300 uppercase block">
-                        1. Recherche auto par code-barres
-                      </label>
-                      <div className="flex gap-2">
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-[10px] font-bold text-cyan-300 uppercase">
+                          1. Scanner ou saisir le code-barres
+                        </label>
+                        {!isCameraScanning ? (
+                          <button
+                            type="button"
+                            onClick={startBarcodeCamera}
+                            className="bg-gradient-to-r from-cyan-500 to-blue-600 hover:opacity-95 text-white font-extrabold text-[11px] px-3 py-1.5 rounded-xl flex items-center gap-1.5 shadow transition active:scale-95 shrink-0"
+                          >
+                            <Icon name="camera" className="w-3.5 h-3.5" />
+                            <span>Scanner caméra</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={stopBarcodeCamera}
+                            className="bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 font-bold text-[11px] px-2.5 py-1 rounded-xl flex items-center gap-1 transition shrink-0"
+                          >
+                            <Icon name="x" className="w-3.5 h-3.5" />
+                            <span>Fermer</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {isCameraScanning && (
+                        <div className="relative rounded-2xl overflow-hidden border border-cyan-500/40 bg-black">
+                          <video
+                            ref={barcodeVideoRef}
+                            playsInline
+                            muted
+                            autoPlay
+                            className="w-full h-52 object-cover"
+                          />
+                          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                            <div className="w-56 h-24 border-2 border-cyan-400/90 rounded-xl shadow-[0_0_0_9999px_rgba(2,6,23,0.45)] flex items-center justify-center">
+                              <div className="w-full h-0.5 bg-rose-500/80 animate-pulse" />
+                            </div>
+                          </div>
+                          {cameraStatusMsg && (
+                            <div className="absolute bottom-2 left-2 right-2 bg-slate-950/85 backdrop-blur-sm border border-slate-800 text-[10px] text-cyan-200 font-semibold px-2.5 py-1.5 rounded-xl text-center">
+                              {cameraStatusMsg}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <form onSubmit={lookupOpenFoodFacts} className="flex gap-2">
                         <input
                           type="text"
                           inputMode="numeric"
@@ -2418,8 +2581,8 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
                         >
                           {isSearchingBarcode ? '...' : 'Chercher'}
                         </button>
-                      </div>
-                    </form>
+                      </form>
+                    </div>
 
                     {aiError && (
                       <div className="bg-amber-950/50 border border-amber-500/40 rounded-xl p-2.5 text-[11px] text-amber-200">
