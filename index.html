@@ -1110,6 +1110,7 @@
       const [aiTip, setAiTip] = useState('');
       const [aiIngredients, setAiIngredients] = useState([]);
       const [showCalibrationModal, setShowCalibrationModal] = useState(false);
+      const [customStepsInput, setCustomStepsInput] = useState('');
 
       // Load isolated data when profile unlocks
       useEffect(() => {
@@ -1828,32 +1829,112 @@
                   <h2 className="text-base font-extrabold text-white flex items-center gap-2">
                     <Icon name="footprints" className="w-4 h-4 text-emerald-400" /> Activité & Hydratation
                   </h2>
-                  <p className="text-xs text-slate-400">Suivi quotidien des pas et de l'eau</p>
+                  <p className="text-xs text-slate-400">Suivi quotidien précis des pas et de l'eau</p>
                 </div>
-                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+
+                {/* PAS DU JOUR : SAISIE EXACTE + AJUSTEMENTS +/- */}
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3.5 shadow-md">
                   <div className="flex justify-between items-center">
                     <span className="text-xs text-slate-300 font-bold">Pas du jour :</span>
-                    <span className="text-xl font-black font-mono text-emerald-400">{stepCount.toLocaleString('fr-FR')}</span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xl font-black font-mono text-emerald-400">{stepCount.toLocaleString('fr-FR')}</span>
+                      <button
+                        onClick={() => updateData({ stepCount: 0 })}
+                        title="Remettre les pas à 0"
+                        className="text-[10px] font-bold px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-400 hover:text-rose-400 transition"
+                      >
+                        Reset
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex gap-2">
-                    <button onClick={() => updateData({ stepCount: stepCount + 1000 })} className="flex-1 bg-slate-950 border border-slate-800 py-2 rounded-xl text-xs font-bold">+1 000</button>
-                    <button onClick={() => updateData({ stepCount: stepCount + 5000 })} className="flex-1 bg-slate-950 border border-slate-800 py-2 rounded-xl text-xs font-bold">+5 000</button>
-                    <button onClick={() => updateData({ stepCount: stepCount + 10000 })} className="flex-1 bg-slate-950 border border-emerald-500/30 text-emerald-300 py-2 rounded-xl font-bold text-xs">+10 000</button>
+
+                  {/* Saisie exacte (ex: 12343) */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const parsed = parseInt(customStepsInput, 10);
+                      if (!isNaN(parsed) && parsed >= 0) {
+                        updateData({ stepCount: parsed });
+                        setCustomStepsInput('');
+                      }
+                    }}
+                    className="flex gap-2"
+                  >
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      placeholder={`Nombre exact (ex: 12343)`}
+                      value={customStepsInput}
+                      onChange={(e) => setCustomStepsInput(e.target.value)}
+                      className="flex-1 bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs px-3.5 py-2 rounded-xl transition active:scale-95"
+                    >
+                      OK
+                    </button>
+                  </form>
+
+                  {/* Boutons de correction négative (-) et positive (+) */}
+                  <div className="grid grid-cols-5 gap-1.5">
+                    <button
+                      onClick={() => updateData({ stepCount: Math.max(0, stepCount - 1000) })}
+                      className="bg-slate-950 hover:bg-slate-800 border border-rose-500/30 text-rose-300 py-2 rounded-xl text-[11px] font-bold transition active:scale-95"
+                    >
+                      -1 000
+                    </button>
+                    <button
+                      onClick={() => updateData({ stepCount: Math.max(0, stepCount - 100) })}
+                      className="bg-slate-950 hover:bg-slate-800 border border-rose-500/30 text-rose-300 py-2 rounded-xl text-[11px] font-bold transition active:scale-95"
+                    >
+                      -100
+                    </button>
+                    <button
+                      onClick={() => updateData({ stepCount: stepCount + 100 })}
+                      className="bg-slate-950 hover:bg-slate-800 border border-emerald-500/30 text-emerald-300 py-2 rounded-xl text-[11px] font-bold transition active:scale-95"
+                    >
+                      +100
+                    </button>
+                    <button
+                      onClick={() => updateData({ stepCount: stepCount + 1000 })}
+                      className="bg-slate-950 hover:bg-slate-800 border border-emerald-500/30 text-emerald-300 py-2 rounded-xl text-[11px] font-bold transition active:scale-95"
+                    >
+                      +1 000
+                    </button>
+                    <button
+                      onClick={() => updateData({ stepCount: stepCount + 5000 })}
+                      className="bg-slate-950 hover:bg-slate-800 border border-emerald-500/40 text-emerald-400 py-2 rounded-xl text-[11px] font-extrabold transition active:scale-95"
+                    >
+                      +5 000
+                    </button>
                   </div>
                 </div>
 
-                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+                {/* HYDRATATION AVEC CORRECTION -250ML ET RESET */}
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3 shadow-md">
                   <div className="flex justify-between items-center text-xs">
                     <span className="font-bold text-slate-200">Hydratation</span>
-                    <span className="font-mono text-cyan-400 font-bold">{(waterIntake / 1000).toFixed(2)}L / 2.5L</span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-cyan-400 font-bold">{(waterIntake / 1000).toFixed(2)}L / 2.5L</span>
+                      <button
+                        onClick={() => updateData({ waterIntake: 0 })}
+                        title="Remettre l'eau à 0"
+                        className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-400 hover:text-rose-400 transition"
+                      >
+                        Reset
+                      </button>
+                    </div>
                   </div>
                   <div className="w-full bg-slate-950 h-3 rounded-full overflow-hidden p-0.5 border border-slate-800">
                     <div className="bg-gradient-to-r from-cyan-400 to-blue-500 h-full rounded-full transition-all" style={{ width: `${Math.min(100, (waterIntake / 2500)*100)}%` }} />
                   </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    <button onClick={() => updateData({ waterIntake: Math.min(4000, waterIntake + 250) })} className="bg-slate-950 text-cyan-300 py-2 rounded-xl text-xs font-bold border border-cyan-500/30">+250ml</button>
-                    <button onClick={() => updateData({ waterIntake: Math.min(4000, waterIntake + 500) })} className="bg-slate-950 text-cyan-300 py-2 rounded-xl text-xs font-bold border border-cyan-500/30">+500ml</button>
-                    <button onClick={() => updateData({ waterIntake: Math.min(4000, waterIntake + 750) })} className="bg-slate-950 text-cyan-300 py-2 rounded-xl text-xs font-bold border border-cyan-500/30">+750ml</button>
+                  <div className="grid grid-cols-4 gap-2">
+                    <button onClick={() => updateData({ waterIntake: Math.max(0, waterIntake - 250) })} className="bg-slate-950 text-rose-300 py-2 rounded-xl text-xs font-bold border border-rose-500/30">-250ml</button>
+                    <button onClick={() => updateData({ waterIntake: Math.min(6000, waterIntake + 250) })} className="bg-slate-950 text-cyan-300 py-2 rounded-xl text-xs font-bold border border-cyan-500/30">+250ml</button>
+                    <button onClick={() => updateData({ waterIntake: Math.min(6000, waterIntake + 500) })} className="bg-slate-950 text-cyan-300 py-2 rounded-xl text-xs font-bold border border-cyan-500/30">+500ml</button>
+                    <button onClick={() => updateData({ waterIntake: Math.min(6000, waterIntake + 750) })} className="bg-slate-950 text-cyan-300 py-2 rounded-xl text-xs font-bold border border-cyan-500/30">+750ml</button>
                   </div>
                 </div>
               </div>
