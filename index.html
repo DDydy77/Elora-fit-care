@@ -105,6 +105,16 @@
           waterIntake: 1750,
           stepCount: 10500,
           weight: 86.5,
+          height: 178,
+          bodyType: 'male',
+          measurements: {
+            neck: 40,
+            chest: 106,
+            waist: 98,
+            hips: 104,
+            thigh: 61,
+            arm: 36
+          },
           mealLogs: [],
           calibrationHistory: [],
           dailyTargets: { calories: 2550, protein: 175, carbs: 290, fat: 75 },
@@ -120,6 +130,16 @@
         waterIntake: parseInt(localStorage.getItem('elora_water') || '1250', 10),
         stepCount: parseInt(localStorage.getItem('elora_step_count') || '12850', 10),
         weight: 56.0,
+        height: 165,
+        bodyType: 'female',
+        measurements: {
+          neck: 32,
+          chest: 86,
+          waist: 68,
+          hips: 94,
+          thigh: 53,
+          arm: 26
+        },
         mealLogs: JSON.parse(localStorage.getItem('elora_meals') || '[]'),
         calibrationHistory: [],
         dailyTargets: JSON.parse(localStorage.getItem('elora_daily_targets') || '{"calories":1850,"protein":115,"carbs":200,"fat":60}'),
@@ -267,6 +287,317 @@
         reader.readAsDataURL(file);
       });
     }
+
+    // --- DYNAMIC PARAMETRIC REALISTIC BODY MORPH COMPONENT ---
+    const DynamicBodyAvatar = ({ weight = 86.5, height = 178, bodyType = 'male', measurements = {} }) => {
+      const m = {
+        neck: Number(measurements.neck) || (bodyType === 'female' ? 32 : 40),
+        chest: Number(measurements.chest) || (bodyType === 'female' ? 86 : 106),
+        waist: Number(measurements.waist) || (bodyType === 'female' ? 68 : 98),
+        hips: Number(measurements.hips) || (bodyType === 'female' ? 94 : 104),
+        thigh: Number(measurements.thigh) || (bodyType === 'female' ? 53 : 61),
+        arm: Number(measurements.arm) || (bodyType === 'female' ? 26 : 36),
+      };
+
+      const hMeters = Math.max(1.35, Math.min(2.20, (Number(height) || 175) / 100));
+      const bmi = (Number(weight) || 70) / (hMeters * hMeters);
+      const clamp = (val, min, max) => Math.max(min, Math.min(max, val));
+
+      const isFem = bodyType === 'female';
+      const neckW = clamp((m.neck / (2 * Math.PI)) * 2.1, isFem ? 9 : 11, 24);
+      const shoulderW = clamp((m.chest / (2 * Math.PI)) * (isFem ? 2.25 : 2.65), 28, 62);
+      const chestW = clamp((m.chest / (2 * Math.PI)) * (isFem ? 2.15 : 2.35), 24, 58);
+      const waistW = clamp((m.waist / (2 * Math.PI)) * 2.45, 19, 68);
+      const hipW = clamp((m.hips / (2 * Math.PI)) * (isFem ? 2.48 : 2.30), 25, 66);
+      const thighW = clamp((m.thigh / (2 * Math.PI)) * 2.15, 11, 29);
+      const calfW = clamp(thighW * 0.62, 7, 19);
+      const armW = clamp((m.arm / (2 * Math.PI)) * 2.05, 6.5, 19);
+
+      // Adiposity / Belly & Love-handle index (0 = lean/athletic, 1 = pronounced rolls/belly)
+      const waistHeightRatio = m.waist / (Number(height) || 175);
+      const adiposity = clamp(
+        Math.max((waistHeightRatio - (isFem ? 0.43 : 0.46)) * 4.5, (bmi - 22.5) / 13),
+        0,
+        1.25
+      );
+
+      // Derived anatomical fold/roll opacities & curvature
+      const bellySag = adiposity * 14;
+      const loveHandleBulge = adiposity * 13;
+      const pecDrop = adiposity * 7;
+      const doubleChin = clamp((adiposity - 0.25) * 1.1, 0, 1);
+      const innerThighGap = clamp(5 - thighW * 0.28, -4, 6);
+
+      // Key anatomical Y anchors
+      const headCy = 44;
+      const headRx = 16.5 + adiposity * 2.5;
+      const headRy = 20.5 + adiposity * 1.2;
+      const shoulderY = 82;
+      const chestY = 114;
+      const waistY = 152;
+      const hipY = 186;
+      const crotchY = 208 + bellySag * 0.35;
+      const kneeY = 278;
+      const ankleY = 344;
+
+      // Left & Right X landmarks (symmetric around 150)
+      const cx = 150;
+      const lNeck = cx - neckW, rNeck = cx + neckW;
+      const lSh = cx - shoulderW, rSh = cx + shoulderW;
+      const lCh = cx - chestW, rCh = cx + chestW;
+      const lWaist = cx - (waistW + loveHandleBulge * 0.55);
+      const rWaist = cx + (waistW + loveHandleBulge * 0.55);
+      const lHip = cx - hipW, rHip = cx + hipW;
+
+      // Torso outer contour path (smooth cubic bezier with realistic love-handle curve)
+      const torsoPath = `
+        M ${lNeck} 66
+        Q ${lNeck - 4} 75, ${lSh} ${shoulderY}
+        C ${lSh - 5} 96, ${lCh - 3} 106, ${lCh} ${chestY}
+        C ${lCh - 2} 130, ${lWaist - loveHandleBulge * 0.35} 140, ${lWaist} ${waistY}
+        C ${lWaist - loveHandleBulge * 0.45} 166, ${lHip - 3} 175, ${lHip} ${hipY}
+        C ${lHip + 1} 198, ${cx - hipW * 0.72} ${crotchY + 2}, ${cx - innerThighGap} ${crotchY}
+        L ${cx + innerThighGap} ${crotchY}
+        C ${cx + hipW * 0.72} ${crotchY + 2}, ${rHip - 1} 198, ${rHip} ${hipY}
+        C ${rHip + 3} 175, ${rWaist + loveHandleBulge * 0.45} 166, ${rWaist} ${waistY}
+        C ${rWaist + loveHandleBulge * 0.35} 140, ${rCh + 2} 130, ${rCh} ${chestY}
+        C ${rCh + 3} 106, ${rSh + 5} 96, ${rSh} ${shoulderY}
+        Q ${rNeck + 4} 75, ${rNeck} 66
+        Z
+      `;
+
+      // Left Leg Path
+      const lLegCenter = cx - Math.max(thighW * 0.85, hipW * 0.46);
+      const leftLegPath = `
+        M ${lHip + 2} ${hipY - 4}
+        C ${lHip - 2} 225, ${lLegCenter - thighW - 2} 252, ${lLegCenter - thighW * 0.72} ${kneeY}
+        C ${lLegCenter - calfW * 1.15} 305, ${lLegCenter - calfW * 0.65} 328, ${lLegCenter - 5.5} ${ankleY}
+        L ${lLegCenter - 11} 354
+        Q ${lLegCenter - 2} 358, ${lLegCenter + 7} 354
+        L ${lLegCenter + 5.5} ${ankleY}
+        C ${lLegCenter + calfW * 0.65} 328, ${lLegCenter + calfW * 1.05} 305, ${lLegCenter + thighW * 0.68} ${kneeY}
+        C ${lLegCenter + thighW * 0.95} 250, ${cx - innerThighGap} 224, ${cx - innerThighGap} ${crotchY - 2}
+        Z
+      `;
+
+      // Right Leg Path
+      const rLegCenter = cx + Math.max(thighW * 0.85, hipW * 0.46);
+      const rightLegPath = `
+        M ${rHip - 2} ${hipY - 4}
+        C ${rHip + 2} 225, ${rLegCenter + thighW + 2} 252, ${rLegCenter + thighW * 0.72} ${kneeY}
+        C ${rLegCenter + calfW * 1.15} 305, ${rLegCenter + calfW * 0.65} 328, ${rLegCenter + 5.5} ${ankleY}
+        L ${rLegCenter + 11} 354
+        Q ${rLegCenter + 2} 358, ${rLegCenter - 7} 354
+        L ${rLegCenter - 5.5} ${ankleY}
+        C ${rLegCenter - calfW * 0.65} 328, ${rLegCenter - calfW * 1.05} 305, ${rLegCenter - thighW * 0.68} ${kneeY}
+        C ${rLegCenter - thighW * 0.95} 250, ${cx + innerThighGap} 224, ${cx + innerThighGap} ${crotchY - 2}
+        Z
+      `;
+
+      // Left & Right Arms (spread outward automatically as torso/waist widens)
+      const armSpread = clamp((waistW + loveHandleBulge * 0.5 - 32) * 0.42, 0, 18);
+      const lElbowX = lSh - 9 - armSpread * 0.6;
+      const lWristX = lSh - 12 - armSpread;
+      const leftArmPath = `
+        M ${lSh + 3} ${shoulderY + 2}
+        C ${lSh - armW * 1.35} ${shoulderY + 6}, ${lElbowX - armW * 1.1} 125, ${lElbowX - armW * 0.85} 145
+        C ${lElbowX - armW * 0.95} 165, ${lWristX - armW * 0.55} 185, ${lWristX - 4} 198
+        L ${lWristX - 6} 214
+        Q ${lWristX} 219, ${lWristX + 5} 213
+        L ${lWristX + 4} 197
+        C ${lWristX + armW * 0.5} 182, ${lElbowX + armW * 0.65} 162, ${lElbowX + armW * 0.6} 144
+        C ${lElbowX + armW * 0.75} 125, ${lSh - 1} 102, ${lSh + 2} ${shoulderY + 18}
+        Z
+      `;
+
+      const rElbowX = rSh + 9 + armSpread * 0.6;
+      const rWristX = rSh + 12 + armSpread;
+      const rightArmPath = `
+        M ${rSh - 3} ${shoulderY + 2}
+        C ${rSh + armW * 1.35} ${shoulderY + 6}, ${rElbowX + armW * 1.1} 125, ${rElbowX + armW * 0.85} 145
+        C ${rElbowX + armW * 0.95} 165, ${rWristX + armW * 0.55} 185, ${rWristX + 4} 198
+        L ${rWristX + 6} 214
+        Q ${rWristX} 219, ${rWristX - 5} 213
+        L ${rWristX - 4} 197
+        C ${rWristX - armW * 0.5} 182, ${rElbowX - armW * 0.65} 162, ${rElbowX - armW * 0.6} 144
+        C ${rElbowX - armW * 0.75} 125, ${rSh + 1} 102, ${rSh - 2} ${shoulderY + 18}
+        Z
+      `;
+
+      const bellyFoldW = waistW * 0.86 + loveHandleBulge * 0.35;
+      const bellyFoldY = 178 + bellySag * 0.65;
+
+      const morphStatus =
+        adiposity > 0.72 ? { label: 'Surpoids / Bourrelets marqués', color: 'text-rose-400 bg-rose-500/15 border-rose-500/30' } :
+        adiposity > 0.35 ? { label: 'Silhouette intermédiaire', color: 'text-amber-400 bg-amber-500/15 border-amber-500/30' } :
+        { label: 'Silhouette tonique / tracée', color: 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30' };
+
+      return (
+        <div className="w-full flex flex-col items-center">
+          <div className="w-full flex items-center justify-between text-[10px] mb-1 px-1">
+            <span className="px-2 py-0.5 rounded-full bg-slate-950 border border-slate-800 text-slate-300 font-bold">
+              IMC : <strong className="text-white">{bmi.toFixed(1)}</strong>
+            </span>
+            <span className={`px-2.5 py-0.5 rounded-full border font-bold ${morphStatus.color}`}>
+              {morphStatus.label}
+            </span>
+          </div>
+
+          <svg viewBox="0 0 300 370" className="w-full max-w-[235px] h-auto drop-shadow-[0_12px_24px_rgba(236,72,153,0.18)] select-none">
+            <defs>
+              <linearGradient id="realisticBodyGrad" x1="15%" y1="0%" x2="85%" y2="100%">
+                <stop offset="0%" stopColor="#fb7185" />
+                <stop offset="48%" stopColor="#d946ef" />
+                <stop offset="100%" stopColor="#6366f1" />
+              </linearGradient>
+              <radialGradient id="bellyHighlight" cx="50%" cy="45%" r="50%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity={0.14 + adiposity * 0.14} />
+                <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+              </radialGradient>
+              <linearGradient id="foldShadow" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stopColor="#1e1b4b" stopOpacity={0.55} />
+                <stop offset="100%" stopColor="#1e1b4b" stopOpacity="0" />
+              </linearGradient>
+            </defs>
+
+            <g stroke="#94a3b8" strokeOpacity="0.16" strokeDasharray="2 3" strokeWidth="1">
+              <line x1={lCh - 8} y1={chestY} x2={rCh + 8} y2={chestY} />
+              <line x1={lWaist - 10} y1={waistY} x2={rWaist + 10} y2={waistY} />
+              <line x1={lHip - 8} y1={hipY} x2={rHip + 8} y2={hipY} />
+            </g>
+
+            <ellipse cx={cx} cy="358" rx={hipW * 1.15} ry="6" fill="#000000" opacity="0.45" />
+
+            <path d={leftArmPath} fill="url(#realisticBodyGrad)" stroke="#311042" strokeWidth="1.4" />
+            <path d={rightArmPath} fill="url(#realisticBodyGrad)" stroke="#311042" strokeWidth="1.4" />
+
+            <path d={leftLegPath} fill="url(#realisticBodyGrad)" stroke="#311042" strokeWidth="1.4" />
+            <path d={rightLegPath} fill="url(#realisticBodyGrad)" stroke="#311042" strokeWidth="1.4" />
+
+            <path d={torsoPath} fill="url(#realisticBodyGrad)" stroke="#311042" strokeWidth="1.5" />
+
+            <ellipse
+              cx={cx}
+              cy={158 + bellySag * 0.3}
+              rx={waistW * 0.78 + loveHandleBulge * 0.3}
+              ry={26 + bellySag * 0.6}
+              fill="url(#bellyHighlight)"
+            />
+
+            <path d={`M ${cx - 6} 78 Q ${lSh + 10} 76, ${lSh + 4} 81`} stroke="#2e1065" strokeWidth="1.3" fill="none" opacity="0.55" strokeLinecap="round" />
+            <path d={`M ${cx + 6} 78 Q ${rSh - 10} 76, ${rSh - 4} 81`} stroke="#2e1065" strokeWidth="1.3" fill="none" opacity="0.55" strokeLinecap="round" />
+
+            <path
+              d={`M ${lCh + 5} ${112 + pecDrop * 0.5} Q ${cx - chestW * 0.45} ${121 + pecDrop}, ${cx - 3} ${116 + pecDrop * 0.6}`}
+              stroke="#2e1065"
+              strokeWidth={1.6 + adiposity * 0.5}
+              fill="none"
+              opacity={0.55 + adiposity * 0.25}
+              strokeLinecap="round"
+            />
+            <path
+              d={`M ${rCh - 5} ${112 + pecDrop * 0.5} Q ${cx + chestW * 0.45} ${121 + pecDrop}, ${cx + 3} ${116 + pecDrop * 0.6}`}
+              stroke="#2e1065"
+              strokeWidth={1.6 + adiposity * 0.5}
+              fill="none"
+              opacity={0.55 + adiposity * 0.25}
+              strokeLinecap="round"
+            />
+
+            <path
+              d={`M ${cx - 2.2} ${158 + bellySag * 0.35} Q ${cx} ${160.5 + bellySag * 0.45}, ${cx + 2.2} ${158 + bellySag * 0.35}`}
+              stroke="#2e1065"
+              strokeWidth="1.6"
+              fill="none"
+              opacity="0.65"
+              strokeLinecap="round"
+            />
+
+            {adiposity > 0.22 ? (
+              <g>
+                <path
+                  d={`M ${lWaist + 3} ${145} Q ${lWaist + 14} ${149 + adiposity * 2}, ${lWaist + 19} ${146}`}
+                  stroke="#2e1065"
+                  strokeWidth={1.2 + adiposity * 0.8}
+                  fill="none"
+                  opacity={clamp((adiposity - 0.2) * 0.75, 0, 0.75)}
+                  strokeLinecap="round"
+                />
+                <path
+                  d={`M ${rWaist - 3} ${145} Q ${rWaist - 14} ${149 + adiposity * 2}, ${rWaist - 19} ${146}`}
+                  stroke="#2e1065"
+                  strokeWidth={1.2 + adiposity * 0.8}
+                  fill="none"
+                  opacity={clamp((adiposity - 0.2) * 0.75, 0, 0.75)}
+                  strokeLinecap="round"
+                />
+
+                <path
+                  d={`M ${cx - bellyFoldW * 0.85} ${bellyFoldY - 5} Q ${cx} ${bellyFoldY + 8 + bellySag * 0.45}, ${cx + bellyFoldW * 0.85} ${bellyFoldY - 5}`}
+                  stroke="#2e1065"
+                  strokeWidth={1.5 + adiposity * 1.1}
+                  fill="none"
+                  opacity={clamp((adiposity - 0.18) * 0.85, 0, 0.85)}
+                  strokeLinecap="round"
+                />
+                <path
+                  d={`M ${cx - bellyFoldW * 0.75} ${bellyFoldY - 3} Q ${cx} ${bellyFoldY + 10 + bellySag * 0.45}, ${cx + bellyFoldW * 0.75} ${bellyFoldY - 3} Q ${cx} ${bellyFoldY + 16 + bellySag * 0.5}, ${cx - bellyFoldW * 0.75} ${bellyFoldY - 3} Z`}
+                  fill="url(#foldShadow)"
+                  opacity={clamp((adiposity - 0.3) * 0.8, 0, 0.75)}
+                />
+              </g>
+            ) : (
+              <g stroke="#2e1065" strokeWidth="1.2" opacity="0.32" fill="none" strokeLinecap="round">
+                <line x1={cx} y1="122" x2={cx} y2="152" />
+                <path d={`M ${cx - 11} 131 Q ${cx - 5} 132, ${cx - 2} 131`} />
+                <path d={`M ${cx + 11} 131 Q ${cx + 5} 132, ${cx + 2} 131`} />
+                <path d={`M ${cx - 10} 143 Q ${cx - 5} 144, ${cx - 2} 143`} />
+                <path d={`M ${cx + 10} 143 Q ${cx + 5} 144, ${cx + 2} 143`} />
+              </g>
+            )}
+
+            <path d={`M ${lLegCenter - 5} ${kneeY - 2} Q ${lLegCenter} ${kneeY + 3}, ${lLegCenter + 5} ${kneeY - 2}`} stroke="#2e1065" strokeWidth="1.2" fill="none" opacity="0.4" />
+            <path d={`M ${rLegCenter - 5} ${kneeY - 2} Q ${rLegCenter} ${kneeY + 3}, ${rLegCenter + 5} ${kneeY - 2}`} stroke="#2e1065" strokeWidth="1.2" fill="none" opacity="0.4" />
+
+            <g>
+              <ellipse cx={cx - headRx + 0.5} cy={headCy + 2} rx="2.5" ry="4.5" fill="#fb7185" stroke="#311042" strokeWidth="1.2" />
+              <ellipse cx={cx + headRx - 0.5} cy={headCy + 2} rx="2.5" ry="4.5" fill="#d946ef" stroke="#311042" strokeWidth="1.2" />
+              <ellipse cx={cx} cy={headCy} rx={headRx} ry={headRy} fill="url(#realisticBodyGrad)" stroke="#311042" strokeWidth="1.4" />
+
+              {isFem ? (
+                <path
+                  d={`M ${cx - headRx} ${headCy - 3} C ${cx - headRx - 3} ${headCy - 22}, ${cx + headRx + 3} ${headCy - 22}, ${cx + headRx} ${headCy - 3} C ${cx + headRx + 4} ${headCy + 14}, ${cx + headRx + 2} ${headCy + 24}, ${cx + headRx - 3} ${headCy + 22} C ${cx + headRx - 1} ${headCy + 6}, ${cx + headRx - 2} ${headCy - 9}, ${cx} ${headCy - 11} C ${cx - headRx + 2} ${headCy - 9}, ${cx - headRx + 1} ${headCy + 6}, ${cx - headRx + 3} ${headCy + 22} C ${cx - headRx - 2} ${headCy + 24}, ${cx - headRx - 4} ${headCy + 14}, ${cx - headRx} ${headCy - 3} Z`}
+                  fill="#2e1065"
+                />
+              ) : (
+                <path
+                  d={`M ${cx - headRx + 1} ${headCy - 5} C ${cx - headRx - 1} ${headCy - 22}, ${cx + headRx + 1} ${headCy - 22}, ${cx + headRx - 1} ${headCy - 5} C ${cx + headRx - 4} ${headCy - 12}, ${cx - headRx + 4} ${headCy - 12}, ${cx - headRx + 1} ${headCy - 5} Z`}
+                  fill="#2e1065"
+                />
+              )}
+
+              <path d={`M ${cx - 8.5} ${headCy - 3.5} Q ${cx - 5.5} ${headCy - 5}, ${cx - 2.8} ${headCy - 3.5}`} stroke="#2e1065" strokeWidth="1.3" fill="none" strokeLinecap="round" />
+              <path d={`M ${cx + 2.8} ${headCy - 3.5} Q ${cx + 5.5} ${headCy - 5}, ${cx + 8.5} ${headCy - 3.5}`} stroke="#2e1065" strokeWidth="1.3" fill="none" strokeLinecap="round" />
+              <circle cx={cx - 5.5} cy={headCy - 0.5} r="1.4" fill="#2e1065" />
+              <circle cx={cx + 5.5} cy={headCy - 0.5} r="1.4" fill="#2e1065" />
+              <path d={`M ${cx} ${headCy} L ${cx - 1} ${headCy + 4.5} L ${cx + 1.2} ${headCy + 5}`} stroke="#2e1065" strokeWidth="1.1" fill="none" strokeLinecap="round" />
+              <path d={`M ${cx - 4.2} ${headCy + 9.5} Q ${cx} ${headCy + 12}, ${cx + 4.2} ${headCy + 9.5}`} stroke="#2e1065" strokeWidth="1.3" fill="none" strokeLinecap="round" />
+
+              {doubleChin > 0.15 && (
+                <path
+                  d={`M ${cx - 6} ${headCy + 16.5} Q ${cx} ${headCy + 19}, ${cx + 6} ${headCy + 16.5}`}
+                  stroke="#2e1065"
+                  strokeWidth="1.1"
+                  fill="none"
+                  opacity={doubleChin * 0.6}
+                  strokeLinecap="round"
+                />
+              )}
+            </g>
+          </svg>
+        </div>
+      );
+    };
 
     // --- MULTI-PROFILE LOCK SCREEN (NETFLIX STYLE) ---
     function ProfileLockScreen({ onUnlock }) {
@@ -591,6 +922,11 @@
         waterIntake = 1250,
         stepCount = 10000,
         weight = 56,
+        height = activeProfile?.presetType === 'andy' ? 178 : 165,
+        bodyType = activeProfile?.presetType === 'andy' ? 'male' : 'female',
+        measurements = activeProfile?.presetType === 'andy'
+          ? { neck: 40, chest: 106, waist: 98, hips: 104, thigh: 61, arm: 36 }
+          : { neck: 32, chest: 86, waist: 68, hips: 94, thigh: 53, arm: 26 },
         mealLogs = [],
         calibrationHistory = [],
         dailyTargets = { calories: 1850, protein: 115, carbs: 200, fat: 60 },
@@ -1289,37 +1625,111 @@
             {/* TAB 6: CORPS & OBJECTIFS */}
             {activeTab === 'measurements' && (
               <div className="space-y-4 animate-fadeIn">
-                <div>
-                  <h2 className="text-base font-extrabold text-white flex items-center gap-2">
-                    <Icon name="ruler" className="w-4 h-4 text-pink-400" /> Corps & Objectifs Macros
-                  </h2>
-                  <p className="text-xs text-slate-400">Personnalise tes cibles pour {activeProfile.name}</p>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                      <Icon name="ruler" className="w-4 h-4 text-pink-400" /> Corps & Mensurations
+                    </h2>
+                    <p className="text-xs text-slate-400">Silhouette dynamique en temps réel pour {activeProfile.name}</p>
+                  </div>
+                  <div className="flex bg-slate-900 p-1 rounded-xl border border-slate-800 text-[11px] font-bold">
+                    <button
+                      onClick={() => updateData({ bodyType: 'male' })}
+                      className={`px-2.5 py-1 rounded-lg transition ${bodyType === 'male' ? 'bg-indigo-600 text-white' : 'text-slate-400'}`}
+                    >
+                      Homme
+                    </button>
+                    <button
+                      onClick={() => updateData({ bodyType: 'female' })}
+                      className={`px-2.5 py-1 rounded-lg transition ${bodyType === 'female' ? 'bg-pink-600 text-white' : 'text-slate-400'}`}
+                    >
+                      Femme
+                    </button>
+                  </div>
                 </div>
 
-                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col items-center shadow-lg">
-                  <svg viewBox="0 0 200 300" className="w-full max-w-[120px] mx-auto h-auto drop-shadow-2xl my-2">
-                    <defs>
-                      <linearGradient id="bodyGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                        <stop offset="0%" stopColor="#F472B6" />
-                        <stop offset="100%" stopColor="#C084FC" />
-                      </linearGradient>
-                    </defs>
-                    <circle cx="100" cy="40" r="18" fill="url(#bodyGrad)" opacity="0.9" />
-                    <path d="M 82 70 L 118 70 C 125 100 130 140 130 150 C 140 190 135 210 135 210 L 65 210 C 65 210 60 190 70 150 C 70 140 75 100 82 70 Z" fill="url(#bodyGrad)" opacity="0.85" />
-                    <path d="M 82 70 C 60 75 50 100 50 140" stroke="url(#bodyGrad)" strokeWidth="6" strokeLinecap="round" fill="none" />
-                    <path d="M 118 70 C 140 75 150 100 150 140" stroke="url(#bodyGrad)" strokeWidth="6" strokeLinecap="round" fill="none" />
-                    <path d="M 75 200 L 75 280" stroke="url(#bodyGrad)" strokeWidth="10" strokeLinecap="round" fill="none" />
-                    <path d="M 125 200 L 125 280" stroke="url(#bodyGrad)" strokeWidth="10" strokeLinecap="round" fill="none" />
-                  </svg>
-                  <div className="flex items-center gap-2 mt-2">
-                    <span className="text-xs text-slate-400">Poids actuel (kg) :</span>
-                    <input
-                      type="number"
-                      step="0.1"
-                      value={weight}
-                      onChange={(e) => updateData({ weight: parseFloat(e.target.value) || 0 })}
-                      className="w-20 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs font-bold text-pink-400 text-center"
-                    />
+                {/* REALISTIC MORPHING AVATAR CARD */}
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col items-center shadow-lg space-y-3">
+                  <DynamicBodyAvatar
+                    weight={weight}
+                    height={height}
+                    bodyType={bodyType}
+                    measurements={measurements}
+                  />
+
+                  <div className="w-full grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-800/80">
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between">
+                      <span className="text-[11px] text-slate-400 font-semibold">Poids (kg)</span>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={weight}
+                        onChange={(e) => updateData({ weight: parseFloat(e.target.value) || 0 })}
+                        className="w-16 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-extrabold text-pink-400 text-center"
+                      />
+                    </div>
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between">
+                      <span className="text-[11px] text-slate-400 font-semibold">Taille (cm)</span>
+                      <input
+                        type="number"
+                        step="1"
+                        value={height}
+                        onChange={(e) => updateData({ height: parseInt(e.target.value, 10) || 170 })}
+                        className="w-16 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-extrabold text-purple-400 text-center"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* BODY MEASUREMENTS SLIDERS & INPUTS (LIVE MORPHING) */}
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-extrabold text-slate-200 flex items-center gap-1.5">
+                      <Icon name="sliders-horizontal" className="w-3.5 h-3.5 text-pink-400" /> Mensurations détaillées (cm)
+                    </h3>
+                    <span className="text-[10px] text-slate-400">Modifie pour voir le corps évoluer</span>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2.5">
+                    {[
+                      { key: 'chest', label: 'Tour de poitrine / pecs', min: 70, max: 145, color: 'accent-pink-500' },
+                      { key: 'waist', label: 'Tour de taille (ventre & bourrelets)', min: 55, max: 145, color: 'accent-rose-500' },
+                      { key: 'hips', label: 'Tour de hanches & fessiers', min: 75, max: 145, color: 'accent-purple-500' },
+                      { key: 'thigh', label: 'Tour de cuisse', min: 40, max: 85, color: 'accent-indigo-500' },
+                      { key: 'arm', label: 'Tour de bras (biceps)', min: 20, max: 55, color: 'accent-amber-500' },
+                      { key: 'neck', label: 'Tour de cou', min: 28, max: 52, color: 'accent-emerald-500' }
+                    ].map(item => {
+                      const val = measurements[item.key] || 80;
+                      return (
+                        <div key={item.key} className="bg-slate-950/90 border border-slate-800/90 rounded-xl p-2.5 space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-slate-300 font-medium text-[11px]">{item.label}</span>
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="number"
+                                value={val}
+                                onChange={(e) => updateData({
+                                  measurements: { ...measurements, [item.key]: parseFloat(e.target.value) || item.min }
+                                })}
+                                className="w-14 bg-slate-900 border border-slate-700 rounded-md px-1.5 py-0.5 text-xs font-extrabold text-white text-center"
+                              />
+                              <span className="text-[10px] text-slate-500">cm</span>
+                            </div>
+                          </div>
+                          <input
+                            type="range"
+                            min={item.min}
+                            max={item.max}
+                            step="0.5"
+                            value={val}
+                            onChange={(e) => updateData({
+                              measurements: { ...measurements, [item.key]: parseFloat(e.target.value) }
+                            })}
+                            className={`w-full h-1.5 bg-slate-800 rounded-lg cursor-pointer ${item.color}`}
+                          />
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
 
