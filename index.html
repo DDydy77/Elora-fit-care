@@ -1449,6 +1449,13 @@
         }), { grams: 0, kcal: 0, prot: 0, carbs: 0, fat: 0 });
       }, [plateBuilderItems]);
 
+      useEffect(() => {
+        if (nutritionMode !== 'scanner') {
+          stopBarcodeCamera();
+        }
+        return () => stopBarcodeCamera();
+      }, [nutritionMode]);
+
       if (!activeProfile || !profileData) {
         return <ProfileLockScreen onUnlock={(prof) => setActiveProfile(prof)} />;
       }
@@ -1557,13 +1564,6 @@
         setIsCameraScanning(false);
         setCameraStatusMsg('');
       };
-
-      useEffect(() => {
-        if (nutritionMode !== 'scanner') {
-          stopBarcodeCamera();
-        }
-        return () => stopBarcodeCamera();
-      }, [nutritionMode]);
 
       const triggerBarcodeLookupWithCode = async (rawCode) => {
         const cleaned = String(rawCode || '').replace(/\D/g, '');
