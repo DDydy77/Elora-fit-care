@@ -1414,6 +1414,29 @@
         }), { calories: 0, protein: 0, carbs: 0, fat: 0 });
       }, [mealLogs]);
 
+      const fullFoodLibrary = useMemo(() => {
+        return [...(customFoodLibrary || []), ...BUILTIN_FOOD_LIBRARY];
+      }, [customFoodLibrary]);
+
+      const filteredFoodLibrary = useMemo(() => {
+        const q = foodSearch.trim().toLowerCase();
+        return fullFoodLibrary.filter(item => {
+          const matchCat = foodCategory === 'Tous' || item.cat === foodCategory;
+          const matchQuery = !q || item.name.toLowerCase().includes(q) || (item.brand && item.brand.toLowerCase().includes(q));
+          return matchCat && matchQuery;
+        });
+      }, [fullFoodLibrary, foodSearch, foodCategory]);
+
+      const plateTotals = useMemo(() => {
+        return plateBuilderItems.reduce((acc, row) => ({
+          grams: acc.grams + row.grams,
+          kcal: acc.kcal + row.kcal,
+          prot: acc.prot + row.prot,
+          carbs: acc.carbs + row.carbs,
+          fat: acc.fat + row.fat
+        }), { grams: 0, kcal: 0, prot: 0, carbs: 0, fat: 0 });
+      }, [plateBuilderItems]);
+
       if (!activeProfile || !profileData) {
         return <ProfileLockScreen onUnlock={(prof) => setActiveProfile(prof)} />;
       }
@@ -1465,29 +1488,6 @@
         triggerConfetti();
       };
 
-      const fullFoodLibrary = useMemo(() => {
-        return [...(customFoodLibrary || []), ...BUILTIN_FOOD_LIBRARY];
-      }, [customFoodLibrary]);
-
-      const filteredFoodLibrary = useMemo(() => {
-        const q = foodSearch.trim().toLowerCase();
-        return fullFoodLibrary.filter(item => {
-          const matchCat = foodCategory === 'Tous' || item.cat === foodCategory;
-          const matchQuery = !q || item.name.toLowerCase().includes(q) || (item.brand && item.brand.toLowerCase().includes(q));
-          return matchCat && matchQuery;
-        });
-      }, [fullFoodLibrary, foodSearch, foodCategory]);
-
-      const plateTotals = useMemo(() => {
-        return plateBuilderItems.reduce((acc, row) => ({
-          grams: acc.grams + row.grams,
-          kcal: acc.kcal + row.kcal,
-          prot: acc.prot + row.prot,
-          carbs: acc.carbs + row.carbs,
-          fat: acc.fat + row.fat
-        }), { grams: 0, kcal: 0, prot: 0, carbs: 0, fat: 0 });
-      }, [plateBuilderItems]);
-
       const addFoodToPlate = (food, gramsVal) => {
         const g = Math.max(1, Number(gramsVal) || food.defaultG || 100);
         const factor = g / 100;
@@ -1529,7 +1529,7 @@
 
       const lookupOpenFoodFacts = async (e) => {
         if (e) e.preventDefault();
-        const code = barcodeInput.trim().replace(/\s+/g, '');
+        const code = barcodeInput.trim().split(' ').join('');
         if (!code) return;
         setIsSearchingBarcode(true);
         setAiError('');
