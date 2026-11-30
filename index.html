@@ -19,7 +19,6 @@
     }
   </script>
   <script src="https://unpkg.com/lucide@latest"></script>
-  <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
   <style>
     @keyframes fadeIn {
@@ -43,6 +42,15 @@
   </style>
 </head>
 <body class="bg-slate-950 text-slate-100 font-sans selection:bg-pink-500 selection:text-white min-h-screen antialiased">
+  
+  <!-- Cloud Sync Status Pill -->
+  <div id="sync-status-wrap" class="fixed top-3 right-3 z-50 pointer-events-none">
+    <span id="sync-status" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold bg-slate-900/90 border border-slate-700/80 text-sky-400 shadow-lg backdrop-blur-md">
+      <span id="sync-dot" class="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse"></span>
+      <span id="sync-text">Sync : init…</span>
+    </span>
+  </div>
+
   <div id="app"></div>
 
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
@@ -1300,11 +1308,6 @@
       const photoInputRef = useRef(null);
 
       const [barcodeInput, setBarcodeInput] = useState('');
-      const [isCameraScanning, setIsCameraScanning] = useState(false);
-      const [cameraStatusMsg, setCameraStatusMsg] = useState('');
-      const barcodeVideoRef = useRef(null);
-      const zxingReaderRef = useRef(null);
-      const scanStreamRef = useRef(null);
       const [isSearchingBarcode, setIsSearchingBarcode] = useState(false);
       const [newProductDraft, setNewProductDraft] = useState({
         name: '',
@@ -1449,32 +1452,6 @@
         }), { grams: 0, kcal: 0, prot: 0, carbs: 0, fat: 0 });
       }, [plateBuilderItems]);
 
-      const stopBarcodeCamera = () => {
-        try {
-          if (zxingReaderRef.current && typeof zxingReaderRef.current.reset === 'function') {
-            zxingReaderRef.current.reset();
-          }
-        } catch {}
-        zxingReaderRef.current = null;
-
-        if (scanStreamRef.current) {
-          scanStreamRef.current.getTracks().forEach(t => t.stop());
-          scanStreamRef.current = null;
-        }
-        if (barcodeVideoRef.current) {
-          barcodeVideoRef.current.srcObject = null;
-        }
-        setIsCameraScanning(false);
-        setCameraStatusMsg('');
-      };
-
-      useEffect(() => {
-        if (nutritionMode !== 'scanner') {
-          stopBarcodeCamera();
-        }
-        return () => stopBarcodeCamera();
-      }, [nutritionMode]);
-
       if (!activeProfile || !profileData) {
         return <ProfileLockScreen onUnlock={(prof) => setActiveProfile(prof)} />;
       }
@@ -1565,18 +1542,17 @@
         triggerConfetti();
       };
 
-
-      const triggerBarcodeLookupWithCode = async (rawCode) => {
-        const cleaned = String(rawCode || '').replace(/\D/g, '');
-        if (!cleaned) return;
-        setBarcodeInput(cleaned);
+      const lookupOpenFoodFacts = async (e) => {
+        if (e) e.preventDefault();
+        const code = barcodeInput.trim().split(' ').join('');
+        if (!code) return;
         setIsSearchingBarcode(true);
         setAiError('');
         try {
-          const resp = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(cleaned)}.json`);
+          const resp = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json`);
           const json = await resp.json();
           if (json.status !== 1 || !json.product) {
-            throw new Error(`Code ${cleaned} introuvable sur OpenFoodFacts. Remplis les valeurs ci-dessous !`);
+            throw new Error("Code-barres introuvable sur OpenFoodFacts. Remplis les valeurs ci-dessous !");
           }
           const p = json.product;
           const n = p.nutriments || {};
@@ -1597,135 +1573,6 @@
         } finally {
           setIsSearchingBarcode(false);
         }
-      };
-
-      const startBarcodeCamera = async () => {
-        setAiError('');
-        setCameraStatusMsg('Ouverture de la caméra arrière...');
-        stopBarcodeCamera();
-        setIsCameraScanning(true);
-
-        try {
-          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-            throw new Error("Caméra non disponible sur ce navigateur (vérifie que la page est bien en HTTPS).");
-          }
-
-          let stream = null;
-          try {
-            stream = await navigator.mediaDevices.getUserMedia({
-              video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
-              audio: false
-            });
-          } catch {
-            stream = await navigator.mediaDevices.getUserMedia({
-              video: { facingMode: 'environment' },
-              audio: false
-            });
-          }
-
-          scanStreamRef.current = stream;
-
-          // Wait briefly for <video> element to mount if needed
-          let videoEl = barcodeVideoRef.current;
-          for (let attempt = 0; attempt < 10 && !videoEl; attempt++) {
-            await new Promise(r => setTimeout(r, 40));
-            videoEl = barcodeVideoRef.current;
-          }
-
-          if (!videoEl) {
-            throw new Error("Élément vidéo introuvable.");
-          }
-
-          videoEl.srcObject = stream;
-          videoEl.setAttribute('playsinline', 'true');
-          videoEl.muted = true;
-          await videoEl.play();
-
-          setCameraStatusMsg('Cadre le code-barres dans la zone...');
-
-          const nativeDetector = ('BarcodeDetector' in window)
-            ? new window.BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39'] })
-            : null;
-
-          const zxingReader = (window.ZXing && window.ZXing.BrowserMultiFormatReader)
-            ? new window.ZXing.BrowserMultiFormatReader()
-            : null;
-          zxingReaderRef.current = zxingReader;
-
-          const captureCanvas = document.createElement('canvas');
-          const captureCtx = captureCanvas.getContext('2d', { willReadFrequently: true });
-
-          let active = true;
-          let tick = 0;
-
-          const scanLoop = async () => {
-            if (!active || !scanStreamRef.current) return;
-            tick++;
-
-            try {
-              if (videoEl && videoEl.readyState >= 2 && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
-                if (nativeDetector) {
-                  const barcodes = await nativeDetector.detect(videoEl);
-                  if (barcodes && barcodes.length > 0 && barcodes[0].rawValue) {
-                    active = false;
-                    const foundCode = barcodes[0].rawValue.replace(/\D/g, '');
-                    stopBarcodeCamera();
-                    if (foundCode) {
-                      await triggerBarcodeLookupWithCode(foundCode);
-                    }
-                    return;
-                  }
-                }
-
-                // Every 4th frame (~6-8 fps), capture cropped center strip for ZXing decoding
-                if (zxingReader && captureCtx && tick % 4 === 0) {
-                  const vw = videoEl.videoWidth;
-                  const vh = videoEl.videoHeight;
-                  const cropW = Math.floor(vw * 0.8);
-                  const cropH = Math.floor(vh * 0.45);
-                  const cropX = Math.floor((vw - cropW) / 2);
-                  const cropY = Math.floor((vh - cropH) / 2);
-
-                  captureCanvas.width = cropW;
-                  captureCanvas.height = cropH;
-                  captureCtx.drawImage(videoEl, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
-
-                  try {
-                    const dataUrl = captureCanvas.toDataURL('image/jpeg', 0.85);
-                    const result = await zxingReader.decodeFromImageUrl(dataUrl);
-                    if (result && result.getText) {
-                      active = false;
-                      const foundCode = result.getText().replace(/\D/g, '');
-                      stopBarcodeCamera();
-                      if (foundCode) {
-                        await triggerBarcodeLookupWithCode(foundCode);
-                      }
-                      return;
-                    }
-                  } catch {
-                    // No barcode decoded on this frame yet
-                  }
-                }
-              }
-            } catch {
-              // Ignore transient frame detection errors
-            }
-
-            if (active) {
-              requestAnimationFrame(scanLoop);
-            }
-          };
-
-          requestAnimationFrame(scanLoop);
-        } catch (err) {
-          stopBarcodeCamera();
-          setAiError(err.message || "Impossible d'accéder à la caméra. Autorise l'accès caméra dans les réglages du téléphone.");
-        }
-      };
-
-      const lookupOpenFoodFacts = async (e) => {
-        if (e) e.preventDefault();
-        await triggerBarcodeLookupWithCode(barcodeInput);
       };
 
       const saveScannedProductToLibrary = (e) => {
@@ -1877,7 +1724,7 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
         <div className="max-w-md mx-auto min-h-screen bg-slate-950 text-slate-100 flex flex-col shadow-2xl relative border-x border-slate-900">
 
           {/* PREMIUM HERO HEADER */}
-          <header className={`bg-gradient-to-br ${activeProfile.gradient} px-4 pt-4 pb-6 rounded-b-3xl shadow-xl relative overflow-hidden`}>
+          <header className={`bg-gradient-to-br ${activeProfile.gradient} px-4 pt-9 pb-6 rounded-b-3xl shadow-xl relative overflow-hidden`}>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <div className="w-11 h-11 rounded-2xl bg-white/20 backdrop-blur-md flex items-center justify-center text-2xl shadow-inner border border-white/20">
@@ -2560,55 +2407,11 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
                       </p>
                     </div>
 
-                    <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <label className="text-[10px] font-bold text-cyan-300 uppercase">
-                          1. Scanner ou saisir le code-barres
-                        </label>
-                        {!isCameraScanning ? (
-                          <button
-                            type="button"
-                            onClick={startBarcodeCamera}
-                            className="bg-gradient-to-r from-cyan-500 to-blue-600 hover:opacity-95 text-white font-extrabold text-[11px] px-3 py-1.5 rounded-xl flex items-center gap-1.5 shadow transition active:scale-95 shrink-0"
-                          >
-                            <Icon name="camera" className="w-3.5 h-3.5" />
-                            <span>Scanner caméra</span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={stopBarcodeCamera}
-                            className="bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 font-bold text-[11px] px-2.5 py-1 rounded-xl flex items-center gap-1 transition shrink-0"
-                          >
-                            <Icon name="x" className="w-3.5 h-3.5" />
-                            <span>Fermer</span>
-                          </button>
-                        )}
-                      </div>
-
-                      {isCameraScanning && (
-                        <div className="relative rounded-2xl overflow-hidden border border-cyan-500/40 bg-black">
-                          <video
-                            ref={barcodeVideoRef}
-                            playsInline
-                            muted
-                            autoPlay
-                            className="w-full h-52 object-cover"
-                          />
-                          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                            <div className="w-56 h-24 border-2 border-cyan-400/90 rounded-xl shadow-[0_0_0_9999px_rgba(2,6,23,0.45)] flex items-center justify-center">
-                              <div className="w-full h-0.5 bg-rose-500/80 animate-pulse" />
-                            </div>
-                          </div>
-                          {cameraStatusMsg && (
-                            <div className="absolute bottom-2 left-2 right-2 bg-slate-950/85 backdrop-blur-sm border border-slate-800 text-[10px] text-cyan-200 font-semibold px-2.5 py-1.5 rounded-xl text-center">
-                              {cameraStatusMsg}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      <form onSubmit={lookupOpenFoodFacts} className="flex gap-2">
+                    <form onSubmit={lookupOpenFoodFacts} className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2">
+                      <label className="text-[10px] font-bold text-cyan-300 uppercase block">
+                        1. Recherche auto par code-barres
+                      </label>
+                      <div className="flex gap-2">
                         <input
                           type="text"
                           inputMode="numeric"
@@ -2624,8 +2427,8 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
                         >
                           {isSearchingBarcode ? '...' : 'Chercher'}
                         </button>
-                      </form>
-                    </div>
+                      </div>
+                    </form>
 
                     {aiError && (
                       <div className="bg-amber-950/50 border border-amber-500/40 rounded-xl p-2.5 text-[11px] text-amber-200">
@@ -2982,6 +2785,77 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
                     <p className="text-2xl font-black text-amber-400">{streak} jours</p>
                   </div>
                 </div>
+
+                {/* SAUVEGARDE CLOUD & EXPORT/IMPORT JSON */}
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-xs font-extrabold text-white flex items-center gap-1.5">
+                        <Icon name="cloud" className="w-4 h-4 text-sky-400" /> Synchronisation Cloud & Sauvegarde
+                      </h3>
+                      <p className="text-[10px] text-slate-400">Tes profils et données sont synchronisés automatiquement sur Supabase</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => { if (window.__fitCareForcePush) window.__fitCareForcePush(); }}
+                      className="px-2.5 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-300 text-[10px] font-bold transition"
+                    >
+                      Forcer Sync
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const dump = {};
+                        for (let i = 0; i < localStorage.length; i++) {
+                          const k = localStorage.key(i);
+                          if (k && !k.startsWith('__elora_fit_')) dump[k] = localStorage.getItem(k);
+                        }
+                        const blob = new Blob([JSON.stringify(dump, null, 2)], { type: 'application/json' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `fit-care-backup-${new Date().toISOString().slice(0, 10)}.json`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      }}
+                      className="bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-bold py-2.5 px-3 rounded-xl flex items-center justify-center gap-1.5 transition"
+                    >
+                      <Icon name="download" className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Export JSON</span>
+                    </button>
+
+                    <label className="bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-bold py-2.5 px-3 rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer">
+                      <Icon name="upload" className="w-3.5 h-3.5 text-pink-400" />
+                      <span>Import JSON</span>
+                      <input
+                        type="file"
+                        accept=".json"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          try {
+                            const imported = JSON.parse(await file.text());
+                            if (imported && typeof imported === 'object') {
+                              Object.entries(imported).forEach(([k, v]) => {
+                                if (typeof v === 'string') localStorage.setItem(k, v);
+                              });
+                              window.dispatchEvent(new Event('elora-fit-local-updated'));
+                              window.location.reload();
+                            }
+                          } catch {
+                            alert('Fichier JSON invalide.');
+                          }
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                  </div>
+                </div>
+
               </div>
             )}
 
@@ -3013,5 +2887,165 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
     const root = ReactDOM.createRoot(document.getElementById('app'));
     root.render(<App />);
   </script>
+
+  <script type="module">
+    import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+    const SUPABASE_URL = "https://inlyohigghsjqoqfnesa.supabase.co";
+    const SUPABASE_ANON_KEY = "sb_publishable_xJgFkkvDT_Eyz6EsjmJ41Q_ZhvzoQiJ";
+    const SYNC_KEY = "elora-fit-principal";
+
+    const statusText = document.getElementById("sync-text");
+    const statusDot = document.getElementById("sync-dot");
+    const statusBadge = document.getElementById("sync-status");
+
+    const setSyncBadge = (text, state = "info") => {
+      if (statusText) statusText.textContent = text;
+      if (!statusBadge || !statusDot) return;
+      if (state === "ok") {
+        statusBadge.className = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold bg-slate-900/90 border border-emerald-500/40 text-emerald-300 shadow-lg backdrop-blur-md";
+        statusDot.className = "w-1.5 h-1.5 rounded-full bg-emerald-400";
+      } else if (state === "warn") {
+        statusBadge.className = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold bg-slate-900/90 border border-amber-500/40 text-amber-300 shadow-lg backdrop-blur-md";
+        statusDot.className = "w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse";
+      } else {
+        statusBadge.className = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold bg-slate-900/90 border border-sky-500/40 text-sky-300 shadow-lg backdrop-blur-md";
+        statusDot.className = "w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse";
+      }
+    };
+
+    const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    const INTERNAL_KEYS = new Set([
+      "__elora_fit_last_sync_at__",
+      "__elora_fit_reloaded__",
+    ]);
+
+    const originalSetItem = localStorage.setItem.bind(localStorage);
+    const originalRemoveItem = localStorage.removeItem.bind(localStorage);
+    let debounceTimer = null;
+
+    function collectLocalState() {
+      const data = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key || INTERNAL_KEYS.has(key)) continue;
+        data[key] = localStorage.getItem(key);
+      }
+      return data;
+    }
+
+    function applyRemoteState(payload, remoteUpdatedAt) {
+      if (!payload || typeof payload !== "object") return;
+      Object.entries(payload).forEach(([key, value]) => {
+        if (!INTERNAL_KEYS.has(key) && typeof value === "string") {
+          originalSetItem(key, value);
+        }
+      });
+      if (remoteUpdatedAt) {
+        originalSetItem("__elora_fit_last_sync_at__", remoteUpdatedAt);
+      }
+    }
+
+    async function pushToCloud() {
+      setSyncBadge("Sync : envoi…", "warn");
+      const nowIso = new Date().toISOString();
+      const payload = collectLocalState();
+      originalSetItem("__elora_fit_last_sync_at__", nowIso);
+
+      const { error } = await supabase.from("elora_fit_sync").upsert({
+        sync_key: SYNC_KEY,
+        payload,
+        updated_at: nowIso,
+      });
+
+      if (error) {
+        console.error("[Fit & Care Sync] Erreur écriture :", error.message);
+        setSyncBadge("Sync : hors-ligne", "warn");
+      } else {
+        setSyncBadge("Sync : cloud OK", "ok");
+      }
+    }
+
+    async function pullFromCloud() {
+      setSyncBadge("Sync : vérif…", "info");
+      const { data, error } = await supabase
+        .from("elora_fit_sync")
+        .select("payload, updated_at")
+        .eq("sync_key", SYNC_KEY)
+        .maybeSingle();
+
+      if (error) {
+        console.error("[Fit & Care Sync] Erreur lecture :", error.message);
+        setSyncBadge("Sync : local", "warn");
+        return false;
+      }
+      if (!data) {
+        const initialPayload = collectLocalState();
+        if (Object.keys(initialPayload).length > 0) {
+          await pushToCloud();
+        } else {
+          setSyncBadge("Sync : prêt", "ok");
+        }
+        return false;
+      }
+
+      const localTs = Date.parse(localStorage.getItem("__elora_fit_last_sync_at__") || "0");
+      const remoteTs = Date.parse(data.updated_at || "0");
+
+      if (remoteTs > localTs && data.payload && Object.keys(data.payload).length > 0) {
+        applyRemoteState(data.payload, data.updated_at);
+        setSyncBadge("Sync : mis à jour", "ok");
+        return true;
+      }
+      setSyncBadge("Sync : à jour", "ok");
+      return false;
+    }
+
+    function schedulePush() {
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        pushToCloud();
+      }, 800);
+    }
+
+    localStorage.setItem = function (key, value) {
+      originalSetItem(key, value);
+      if (!INTERNAL_KEYS.has(key)) {
+        schedulePush();
+      }
+    };
+
+    localStorage.removeItem = function (key) {
+      originalRemoveItem(key);
+      if (!INTERNAL_KEYS.has(key)) {
+        schedulePush();
+      }
+    };
+
+    window.addEventListener("elora-fit-local-updated", schedulePush);
+    window.__fitCareForcePush = pushToCloud;
+    window.__fitCareForcePull = pullFromCloud;
+
+    const updated = await pullFromCloud();
+    if (updated && !sessionStorage.getItem("__elora_fit_reloaded__")) {
+      sessionStorage.setItem("__elora_fit_reloaded__", "1");
+      window.location.reload();
+    } else {
+      sessionStorage.removeItem("__elora_fit_reloaded__");
+    }
+
+    document.addEventListener("visibilitychange", async () => {
+      if (document.visibilityState === "visible") {
+        const changed = await pullFromCloud();
+        if (changed) window.location.reload();
+      }
+    });
+
+    window.addEventListener("online", () => {
+      pushToCloud();
+    });
+  </script>
+
 </body>
 </html>
