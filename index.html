@@ -1037,6 +1037,7 @@
       const [selected, setSelected] = useState(null);
       const [pwdInput, setPwdInput] = useState('');
       const [error, setError] = useState('');
+      const [shakePin, setShakePin] = useState(false);
       const [creating, setCreating] = useState(false);
 
       const [name, setName] = useState('');
@@ -1052,23 +1053,87 @@
         if (profiles.length === 0) setCreating(true);
       }, [profiles.length]);
 
-      const handleUnlock = async (e) => {
-        e.preventDefault();
+      const verifyPin = async (pinCandidate) => {
+        if (!selected || !pinCandidate) return;
         setError('');
-        const h = await hashPassword(pwdInput);
-        if (h !== selected.passwordHash) {
-          setError('Mot de passe incorrect. Réessaie.');
-          setPwdInput('');
-          return;
+        const h = await hashPassword(pinCandidate);
+        if (h === selected.passwordHash) {
+          if (navigator.vibrate) navigator.vibrate(25);
+          sessionStorage.setItem(ACTIVE_SESSION_KEY, selected.id);
+          onUnlock(selected);
+          return true;
         }
-        sessionStorage.setItem(ACTIVE_SESSION_KEY, selected.id);
-        onUnlock(selected);
+        return false;
       };
+
+      const handleDigitPress = async (digit) => {
+        if (!selected) return;
+        if (navigator.vibrate) navigator.vibrate(12);
+        setError('');
+        const nextPin = (pwdInput + String(digit)).slice(0, 8);
+        setPwdInput(nextPin);
+
+        const expectedLen = selected.pinLength || 4;
+        if (nextPin.length >= 4) {
+          const ok = await verifyPin(nextPin);
+          if (!ok && nextPin.length >= expectedLen) {
+            if (navigator.vibrate) navigator.vibrate([40, 40, 40]);
+            setShakePin(true);
+            setError('Code PIN incorrect. Réessaie.');
+            setTimeout(() => {
+              setPwdInput('');
+              setShakePin(false);
+            }, 380);
+          }
+        }
+      };
+
+      const handleBackspace = () => {
+        if (navigator.vibrate) navigator.vibrate(10);
+        setError('');
+        setPwdInput((prev) => prev.slice(0, -1));
+      };
+
+      const handleUnlock = async (e) => {
+        if (e) e.preventDefault();
+        if (!pwdInput) return;
+        const ok = await verifyPin(pwdInput);
+        if (!ok) {
+          setShakePin(true);
+          setError('Code PIN incorrect. Réessaie.');
+          setTimeout(() => {
+            setPwdInput('');
+            setShakePin(false);
+          }, 380);
+        }
+      };
+
+      useEffect(() => {
+        if (!selected || creating) return;
+        const onKeyDown = (e) => {
+          if (/^[0-9]$/.test(e.key)) {
+            e.preventDefault();
+            handleDigitPress(e.key);
+          } else if (e.key === 'Backspace') {
+            e.preventDefault();
+            handleBackspace();
+          } else if (e.key === 'Enter') {
+            e.preventDefault();
+            handleUnlock();
+          } else if (e.key === 'Escape') {
+            setSelected(null);
+            setPwdInput('');
+            setError('');
+          }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+      }, [selected, creating, pwdInput]);
 
       const handleCreateProfile = async (e) => {
         e.preventDefault();
         if (!name.trim() || newPwd.length < 4) {
-          setError('Entre un prénom et un mot de passe (4 caractères minimum).');
+          setError('Entre un prénom et un code PIN (4 chiffres minimum).');
           return;
         }
         const id = 'prof_' + Date.now();
@@ -1081,6 +1146,7 @@
           avatar,
           gradient,
           passwordHash,
+          pinLength: newPwd.length,
           showCycle: presetType === 'elora'
         };
         const updated = [...profiles, newProf];
@@ -1126,21 +1192,35 @@
         }
       };
 
+      const keypadKeys = [
+        { num: '1', sub: '' },
+        { num: '2', sub: 'ABC' },
+        { num: '3', sub: 'DEF' },
+        { num: '4', sub: 'GHI' },
+        { num: '5', sub: 'JKL' },
+        { num: '6', sub: 'MNO' },
+        { num: '7', sub: 'PQRS' },
+        { num: '8', sub: 'TUV' },
+        { num: '9', sub: 'WXYZ' }
+      ];
+
+      const dotCount = Math.max(selected?.pinLength || 4, pwdInput.length);
+
       return (
-        <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-5 relative overflow-hidden">
+        <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-5 relative overflow-hidden select-none">
           <div className="absolute -top-24 -left-24 w-72 h-72 bg-pink-600/20 rounded-full blur-3xl pointer-events-none" />
           <div className="absolute -bottom-24 -right-24 w-72 h-72 bg-purple-600/20 rounded-full blur-3xl pointer-events-none" />
 
           <div className="w-full max-w-md z-10 animate-fadeIn">
-            <div className="text-center mb-8">
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900 border border-slate-800 text-pink-400 text-[11px] font-bold mb-3">
+            <div className="text-center mb-6">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900 border border-slate-800 text-pink-400 text-[11px] font-bold mb-2.5">
                 <Icon name="shield-check" className="w-3.5 h-3.5" /> Multi-Profils Isolés & Sécurisés
               </div>
               <h1 className="text-3xl font-black tracking-tight bg-gradient-to-r from-pink-400 via-purple-300 to-indigo-300 bg-clip-text text-transparent">
                 Fit & Care
               </h1>
               <p className="text-slate-400 text-xs mt-1">
-                {creating ? 'Configure un nouvel espace privé' : selected ? `Déverrouille l'espace de ${selected.name}` : 'Sélectionne ton profil pour te connecter'}
+                {creating ? 'Configure un nouvel espace privé' : selected ? `Saisis le code PIN de ${selected.name}` : 'Sélectionne ton profil pour te connecter'}
               </p>
             </div>
 
@@ -1158,13 +1238,13 @@
                     <span className="font-extrabold text-base text-white">{p.name}</span>
                     <span className="text-[10px] text-slate-400 line-clamp-1 mt-0.5">{p.role}</span>
                     <span className="mt-2.5 inline-flex items-center gap-1 text-[10px] font-semibold text-pink-400 bg-pink-500/10 px-2.5 py-0.5 rounded-full">
-                      <Icon name="lock" className="w-2.5 h-2.5" /> Protégé
+                      <Icon name="lock" className="w-2.5 h-2.5" /> Code PIN
                     </span>
                   </button>
                 ))}
 
                 <button
-                  onClick={() => { setCreating(true); setError(''); }}
+                  onClick={() => { setCreating(true); setError(''); setNewPwd(''); }}
                   className="bg-slate-900/40 border-2 border-dashed border-slate-800 hover:border-slate-600 rounded-3xl p-5 flex flex-col items-center justify-center text-slate-400 hover:text-white transition-all"
                 >
                   <div className="w-16 h-16 rounded-2xl bg-slate-900 flex items-center justify-center mb-3">
@@ -1176,39 +1256,112 @@
             )}
 
             {selected && !creating && (
-              <form onSubmit={handleUnlock} className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-5 animate-fadeIn">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <div className={`w-12 h-12 rounded-2xl bg-gradient-to-br ${selected.gradient} flex items-center justify-center text-2xl shadow-md`}>
-                      {selected.avatar}
-                    </div>
-                    <div>
-                      <h2 className="font-extrabold text-lg text-white">{selected.name}</h2>
-                      <p className="text-xs text-slate-400">{selected.role}</p>
-                    </div>
-                  </div>
-                  <button type="button" onClick={() => setSelected(null)} className="p-2 rounded-xl bg-slate-800 text-slate-400 hover:text-white">
-                    <Icon name="x" className="w-4 h-4" />
+              <div className="bg-slate-900/85 backdrop-blur-xl border border-slate-800/90 rounded-3xl p-6 shadow-2xl flex flex-col items-center animate-fadeIn">
+                <div className="w-full flex items-center justify-between mb-2">
+                  <button
+                    type="button"
+                    onClick={() => { setSelected(null); setPwdInput(''); setError(''); }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-800/90 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-semibold transition"
+                  >
+                    <Icon name="chevron-left" className="w-3.5 h-3.5" />
+                    <span>Profils</span>
+                  </button>
+                  <span className="text-[11px] font-semibold text-slate-400 flex items-center gap-1">
+                    <Icon name="lock" className="w-3 h-3 text-pink-400" /> Verrouillé
+                  </span>
+                </div>
+
+                {/* Avatar & Nom centrés style écran verrouillé iOS/Android */}
+                <div className={`w-16 h-16 rounded-full bg-gradient-to-br ${selected.gradient} flex items-center justify-center text-3xl shadow-lg ring-4 ring-white/10 mt-1`}>
+                  {selected.avatar}
+                </div>
+                <h2 className="font-extrabold text-lg text-white mt-2.5">{selected.name}</h2>
+                <p className="text-[11px] text-slate-400">{selected.role}</p>
+
+                {/* Pastilles de saisie PIN */}
+                <div className={`flex items-center justify-center gap-3.5 my-5 ${shakePin ? 'animate-bounce' : ''}`}>
+                  {Array.from({ length: dotCount }).map((_, idx) => {
+                    const filled = idx < pwdInput.length;
+                    return (
+                      <span
+                        key={idx}
+                        className={`w-3.5 h-3.5 rounded-full border-2 transition-all duration-150 ${
+                          filled
+                            ? 'bg-white border-white scale-110 shadow-[0_0_10px_rgba(255,255,255,0.75)]'
+                            : 'bg-transparent border-slate-500'
+                        }`}
+                      />
+                    );
+                  })}
+                </div>
+
+                {error ? (
+                  <p className="text-rose-400 text-xs font-semibold mb-3 text-center">{error}</p>
+                ) : (
+                  <p className="text-slate-400 text-[11px] mb-3 text-center">Touche les chiffres pour déverrouiller</p>
+                )}
+
+                {/* Pavé numérique tactile en gros ronds (style déverrouillage smartphone) */}
+                <div className="grid grid-cols-3 gap-x-5 gap-y-3.5 justify-items-center my-1">
+                  {keypadKeys.map((k) => (
+                    <button
+                      key={k.num}
+                      type="button"
+                      onClick={() => handleDigitPress(k.num)}
+                      className="w-[74px] h-[74px] rounded-full bg-slate-800/80 hover:bg-slate-700/90 active:bg-white/25 active:scale-95 border border-slate-700/80 flex flex-col items-center justify-center shadow-lg transition-all duration-100 touch-manipulation"
+                    >
+                      <span className="text-2xl font-bold text-white leading-none">{k.num}</span>
+                      {k.sub ? (
+                        <span className="text-[8px] font-bold tracking-[0.18em] text-slate-400 mt-1">{k.sub}</span>
+                      ) : (
+                        <span className="text-[8px] opacity-0 mt-1">.</span>
+                      )}
+                    </button>
+                  ))}
+
+                  {/* Bouton Valider (pour codes > 4 chiffres si besoin) */}
+                  <button
+                    type="button"
+                    onClick={handleUnlock}
+                    disabled={pwdInput.length < 4}
+                    title="Valider le code"
+                    className={`w-[74px] h-[74px] rounded-full flex flex-col items-center justify-center transition-all duration-100 touch-manipulation ${
+                      pwdInput.length >= 4
+                        ? `bg-gradient-to-br ${selected.gradient} text-white shadow-lg active:scale-95`
+                        : 'bg-slate-900/40 text-slate-600 border border-slate-800/50 cursor-not-allowed'
+                    }`}
+                  >
+                    <Icon name="check" className="w-6 h-6" />
+                    <span className="text-[9px] font-bold mt-0.5">OK</span>
+                  </button>
+
+                  {/* Touche 0 */}
+                  <button
+                    type="button"
+                    onClick={() => handleDigitPress('0')}
+                    className="w-[74px] h-[74px] rounded-full bg-slate-800/80 hover:bg-slate-700/90 active:bg-white/25 active:scale-95 border border-slate-700/80 flex flex-col items-center justify-center shadow-lg transition-all duration-100 touch-manipulation"
+                  >
+                    <span className="text-2xl font-bold text-white leading-none">0</span>
+                    <span className="text-[8px] font-bold tracking-[0.18em] text-slate-400 mt-1">+</span>
+                  </button>
+
+                  {/* Touche Effacer */}
+                  <button
+                    type="button"
+                    onClick={handleBackspace}
+                    disabled={pwdInput.length === 0}
+                    title="Effacer le dernier chiffre"
+                    className={`w-[74px] h-[74px] rounded-full flex flex-col items-center justify-center transition-all duration-100 touch-manipulation ${
+                      pwdInput.length > 0
+                        ? 'bg-slate-800/60 hover:bg-slate-700/80 active:scale-95 text-slate-200 border border-slate-700/60'
+                        : 'bg-transparent text-slate-600 cursor-not-allowed'
+                    }`}
+                  >
+                    <Icon name="delete" className="w-6 h-6" />
+                    <span className="text-[9px] font-bold mt-0.5">Effacer</span>
                   </button>
                 </div>
-
-                <div>
-                  <label className="text-xs font-semibold text-slate-300 block mb-1.5">Mot de passe du profil</label>
-                  <input
-                    type="password"
-                    autoFocus
-                    value={pwdInput}
-                    onChange={(e) => setPwdInput(e.target.value)}
-                    placeholder="Entre ton mot de passe..."
-                    className="w-full bg-slate-950 border border-slate-800 focus:border-pink-500 rounded-2xl px-4 py-3.5 text-sm text-white focus:outline-none"
-                  />
-                  {error && <p className="text-rose-400 text-xs mt-2 font-medium">{error}</p>}
-                </div>
-
-                <button type="submit" className={`w-full py-3.5 rounded-2xl bg-gradient-to-r ${selected.gradient} text-white font-bold text-sm shadow-lg flex items-center justify-center gap-2 hover:opacity-95 transition`}>
-                  <Icon name="unlock" className="w-4 h-4" /> Déverrouiller mon espace
-                </button>
-              </form>
+              </div>
             )}
 
             {creating && (
@@ -1239,8 +1392,17 @@
                     <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Prénom" className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white" />
                   </div>
                   <div>
-                    <label className="text-[11px] text-slate-400 block mb-1">Mot de passe (min 4)</label>
-                    <input type="password" value={newPwd} onChange={(e) => setNewPwd(e.target.value)} placeholder="••••" className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white" />
+                    <label className="text-[11px] text-slate-400 block mb-1">Code PIN (4 à 6 chiffres)</label>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      maxLength={6}
+                      value={newPwd}
+                      onChange={(e) => setNewPwd(e.target.value.replace(/\D/g, ''))}
+                      placeholder="••••"
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white tracking-widest font-mono"
+                    />
                   </div>
                 </div>
 
