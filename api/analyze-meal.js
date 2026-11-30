@@ -3,91 +3,80 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Méthode non autorisée' });
   }
 
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return res.status(500).json({ error: 'Clé GEMINI_API_KEY manquante dans Vercel' });
+  }
+
   try {
-    const { imageBase64, mimeType, calibrationHistory = [], userNote = '', profileGoal = '' } = req.body;
-
+    const { imageBase64, mimeType = 'image/jpeg', calibrationHistory = [], userNote = '', profileGoal = '' } = req.body || {};
     if (!imageBase64) {
-      return res.status(400).json({ error: 'Image manquante' });
+      return res.status(400).json({ error: 'Aucune image fournie' });
     }
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      return res.status(500).json({ error: 'Clé GEMINI_API_KEY manquante dans les variables d\'environnement Vercel.' });
-    }
+    const historyPrompt = calibrationHistory.length > 0
+      ? `\nHistorique de calibration de l'utilisateur (adapte tes portions à ces références réelles) :\n` +
+        calibrationHistory.map(h => `- ${h.mealName}: ${h.realKcal} kcal, ${h.realProt}g P, ${h.realCarb}g G, ${h.realFat}g L (${h.note || ''})`).join('\n')
+      : '';
 
-    const calibrationContext =
-      calibrationHistory.length > 0
-        ? `\nMÉMOIRE DE CALIBRATION PERSONNELLE DE CET UTILISATEUR (Apprends de ses corrections passées pour calibrer tes poids, marques et cuissons) :\n` +
-          calibrationHistory
-            .slice(-15)
-            .map(
-              (c, i) =>
-                `${i + 1}. Plat: "${c.mealName}" | Estimation IA initiale: ${c.aiKcal} kcal (${c.aiProt}g P, ${c.aiCarb}g G, ${c.aiFat}g L) -> Valeur réelle validée: ${c.realKcal} kcal (${c.realProt}g P, ${c.realCarb}g G, ${c.realFat}g L). Note utilisateur: "${c.note || 'aucune'}"`
-            )
-            .join('\n')
-        : '';
+    const prompt = `Analyse cette photo de repas et estime ses valeurs nutritionnelles en JSON strict uniquement (sans markdown, sans texte autour).
+Objectif profil : ${profileGoal}
+Précision utilisateur : ${userNote || 'Aucune'}
+${historyPrompt}
 
-    const systemPrompt = `Tu es un nutritionniste sportif expert en vision par ordinateur et estimation de macronutriments.
-Analyse la photo de ce repas avec une précision chirurgicale :
-1. Identifie chaque aliment, sauce et accompagnement séparément.
-2. Estime les grammes réels en utilisant les repères d'échelle dans l'image (assiette standard 26cm, couverts, verre, contenant).
-3. Prends en compte le mode de cuisson (matière grasse ajoutée, grillé, vapeur) et les habitudes connues de l'utilisateur.
-${profileGoal ? `Objectif de l'utilisateur : ${profileGoal}.` : ''}
-${calibrationContext}
-${userNote ? `\nPRÉCISION DONNÉE PAR L'UTILISATEUR POUR CE REPAS : "${userNote}"` : ''}
-
-Réponds UNIQUEMENT avec un objet JSON valide suivant strictement ce format :
+Format JSON attendu :
 {
-  "mealName": "Nom précis et appétissant du repas",
-  "ingredients": [
-    { "name": "Aliment 1", "grams": 150, "kcal": 240, "prot": 30, "carb": 0, "fat": 12 }
-  ],
-  "total": {
-    "kcal": 550,
-    "prot": 42,
-    "carb": 55,
-    "fat": 16
-  },
-  "confidence": 88,
-  "tip": "Conseil court ou question de calibration (ex: 'Si la sauce est au skyr plutôt qu\'à la crème, retire ~60 kcal')"
+  "mealName": "Nom précis du plat en français",
+  "ingredients": [{"name": "Aliment", "grams": 150}],
+  "total": {"kcal": 520, "prot": 38, "carb": 45, "fat": 18},
+  "tip": "Conseil nutritionnel court adapté à l'objectif"
 }`;
 
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${apiKey}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                { text: systemPrompt },
-                {
-                  inline_data: {
-                    mime_type: mimeType || 'image/jpeg',
-                    data: imageBase64,
-                  },
-                },
-              ],
-            },
-          ],
-          generationConfig: {
-            response_mime_type: 'application/json',
-            temperature: 0.15,
-          },
-        }),
-      }
-    );
+    const models = ['gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-3.8-flash'];
+    let lastError = 'Aucun modèle disponible';
 
-    const data = await response.json();
-    if (!response.ok) {
-      return res.status(response.status).json({ error: data.error?.message || 'Erreur API Gemini' });
+    for (const model of models) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12000);
+      try {
+        const response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              contents: [{
+                parts: [
+                  { text: prompt },
+                  { inline_data: { mime_type: mimeType, data: imageBase64 } }
+                ]
+              }],
+              generationConfig: { responseMimeType: 'application/json', temperature: 0.2 }
+            })
+          }
+        );
+        clearTimeout(timer);
+        const data = await response.json();
+        if (!response.ok) {
+          lastError = data?.error?.message || `Erreur HTTP ${response.status} sur ${model}`;
+          continue;
+        }
+        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (!rawText) {
+          lastError = `Réponse vide de ${model}`;
+          continue;
+        }
+        const parsed = JSON.parse(rawText.replace(/```json|```/g, '').trim());
+        return res.status(200).json(parsed);
+      } catch (err) {
+        clearTimeout(timer);
+        lastError = err.name === 'AbortError' ? `Délai dépassé sur ${model}` : err.message;
+      }
     }
 
-    const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
-    const parsed = JSON.parse(rawText);
-    return res.status(200).json(parsed);
-  } catch (error) {
-    return res.status(500).json({ error: error.message || 'Erreur serveur lors de l\'analyse' });
+    return res.status(503).json({ error: `Tous les modèles sont occupés (${lastError}). Réessaie dans 10s.` });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
   }
 }
