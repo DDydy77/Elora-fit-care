@@ -1,0 +1,1399 @@
+<!DOCTYPE html>
+<html lang="fr" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Fit & Care • Espace Personnel</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            pink: { 400: '#f472b6', 500: '#ec4899', 600: '#db2777' },
+            purple: { 400: '#c084fc', 500: '#a855f7', 600: '#9333ea' }
+          }
+        }
+      }
+    }
+  </script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
+  <style>
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .animate-fadeIn { animation: fadeIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+    @keyframes spinSlow {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    .animate-spin-slow { animation: spinSlow 10s linear infinite; }
+    .glass {
+      background: rgba(15, 23, 42, 0.78);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+    }
+    /* Hide scrollbar for clean mobile look */
+    ::-webkit-scrollbar { width: 4px; height: 4px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.2); border-radius: 99px; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 font-sans selection:bg-pink-500 selection:text-white min-h-screen antialiased">
+  <div id="app"></div>
+
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef, useMemo } = React;
+
+    // --- LUCIDE ICON WRAPPER ---
+    const Icon = ({ name, className = "w-4 h-4" }) => {
+      const ref = useRef(null);
+      useEffect(() => {
+        if (window.lucide && ref.current) {
+          window.lucide.createIcons({ root: ref.current.parentNode });
+        }
+      }, [name]);
+      return <i ref={ref} data-lucide={name} className={className}></i>;
+    };
+
+    // --- CRYPTO & MULTI-PROFILE ISOLATED STORAGE ---
+    const PROFILES_KEY = 'fitcare_profiles_v3';
+    const ACTIVE_SESSION_KEY = 'fitcare_active_session_v3';
+
+    async function hashPassword(pwd) {
+      const enc = new TextEncoder().encode(pwd);
+      const buf = await crypto.subtle.digest('SHA-256', enc);
+      return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function loadProfiles() {
+      try {
+        return JSON.parse(localStorage.getItem(PROFILES_KEY) || '[]');
+      } catch { return []; }
+    }
+
+    function saveProfiles(list) {
+      localStorage.setItem(PROFILES_KEY, JSON.stringify(list));
+    }
+
+    function getDefaultProfileData(roleType = 'elora') {
+      const today = new Date().toISOString().split('T')[0];
+      if (roleType === 'andy') {
+        return {
+          nightShifts: [],
+          lastPeriodDate: today,
+          cycleLength: 28,
+          sleepHours: 7.5,
+          waterIntake: 1750,
+          stepCount: 10500,
+          weight: 86.5,
+          mealLogs: [],
+          calibrationHistory: [],
+          dailyTargets: { calories: 2550, protein: 175, carbs: 290, fat: 75 },
+          completedWorkouts: {},
+          streak: 3
+        };
+      }
+      return {
+        nightShifts: JSON.parse(localStorage.getItem('elora_nightshifts_v2') || '[]'),
+        lastPeriodDate: localStorage.getItem('elora_last_period_date') || today,
+        cycleLength: parseInt(localStorage.getItem('elora_cycle_length') || '28', 10),
+        sleepHours: parseFloat(localStorage.getItem('elora_sleep_hours') || '7.0'),
+        waterIntake: parseInt(localStorage.getItem('elora_water') || '1250', 10),
+        stepCount: parseInt(localStorage.getItem('elora_step_count') || '12850', 10),
+        weight: 56.0,
+        mealLogs: JSON.parse(localStorage.getItem('elora_meals') || '[]'),
+        calibrationHistory: [],
+        dailyTargets: JSON.parse(localStorage.getItem('elora_daily_targets') || '{"calories":1850,"protein":115,"carbs":200,"fat":60}'),
+        completedWorkouts: JSON.parse(localStorage.getItem('elora_completed_workouts') || '{}'),
+        streak: 4
+      };
+    }
+
+    // --- DATABASES ---
+    const MOTIVATIONS_ELORA = [
+      "Prendre soin de toi pour mieux prendre soin des autres. Tu es formidable Elora ! 💖",
+      "Tu fais un métier exigeant et héroïque. Cette heure de sport est TON moment d'énergie.",
+      "La fatigue de la nuit s'efface dans le mouvement. Fais juste 15 minutes, ton corps te remerciera !",
+      "Infirmière de nuit & Athlète du quotidien : ton corps est fort et résilient.",
+      "Le repos fait partie de l'entraînement. Écoute tes sensations, sans aucune culpabilité."
+    ];
+
+    const MOTIVATIONS_CUSTOM = [
+      "La discipline bat la motivation tous les jours. Chaque rep et chaque gramme comptent ! 🔥",
+      "Constance + intensité + récupération = transformation garantie.",
+      "Ne lâche rien aujourd'hui : ton futur toi te remerciera pour cette séance.",
+      "Contrôle la phase excentrique, pousse fort sur la concentrique et valide tes protéines !",
+      "Une séance de plus validée vers ton meilleur physique."
+    ];
+
+    const WORKOUT_DATABASE = {
+      jambes_quads: {
+        id: 'jambes_quads',
+        title: 'Jambes Focus Quadriceps & Fessiers',
+        tag: 'Bas du corps',
+        color: 'from-pink-500 to-rose-600',
+        exercises: [
+          { id: 'ex1', name: 'Hip Thrust (Barre / Machine)', sets: 4, reps: '8-10', rest: 120, cue: 'Pousser dans les talons, menton rentré, bien contracter en haut.', target: 'Fessiers' },
+          { id: 'ex2', name: 'Presse à cuisses', sets: 3, reps: '10-12', rest: 120, cue: "Pieds écartés largeur d'épaules, ne pas bloquer les genoux en haut.", target: 'Quadriceps' },
+          { id: 'ex3', name: 'Fentes bulgares aux haltères', sets: 3, reps: '10-12/jambe', rest: 90, cue: 'Tronc légèrement penché en avant pour solliciter le fessier.', target: 'Fessiers & Quads' },
+          { id: 'ex4', name: 'Leg Extension', sets: 3, reps: '12-15', rest: 75, cue: 'Contrôler la descente sans relâcher la tension.', target: 'Quadriceps' }
+        ]
+      },
+      dos_posture: {
+        id: 'dos_posture',
+        title: 'Dos & Posture (Spécial Soignant)',
+        tag: 'Chaîne Postérieure',
+        color: 'from-purple-500 to-indigo-600',
+        exercises: [
+          { id: 'ex5', name: 'Tirage vertical poulie haute (Lat Pulldown)', sets: 4, reps: '10-12', rest: 90, cue: 'Amener la barre à la poitrine en resserrant les omoplates.', target: 'Grand Dorsal' },
+          { id: 'ex6', name: 'Tirage horizontal poulie basse (Rowing)', sets: 3, reps: '10-12', rest: 90, cue: 'Coudes proches du corps, poitrine ouverte, dos droit.', target: 'Milieu du dos' },
+          { id: 'ex7', name: 'Face Pulls à la poulie', sets: 3, reps: '15', rest: 75, cue: 'Tirer vers le front/yeux pour corriger la posture des épaules.', target: 'Épaules arrières / Posture' },
+          { id: 'ex8', name: 'Extension lombaire au banc 45°', sets: 3, reps: '12', rest: 60, cue: 'Enrouler doucement le haut du dos sans hyper-cambrer.', target: 'Lombaires & Ischios' }
+        ]
+      },
+      jambes_ischios: {
+        id: 'jambes_ischios',
+        title: 'Jambes Focus Ischios & Fessiers',
+        tag: 'Chaîne Postérieure',
+        color: 'from-fuchsia-500 to-pink-600',
+        exercises: [
+          { id: 'ex9', name: "Soulevé de terre jambes tendues (RDL Haltères)", sets: 4, reps: '10-12', rest: 120, cue: "Pousser les fesses vers l'arrière, haltères frôlant les cuisses.", target: 'Ischios & Fessiers' },
+          { id: 'ex10', name: "Leg Curl allongé ou assis", sets: 3, reps: '10-12', rest: 90, cue: "Contracter intentionnellement l'arrière des cuisses en haut.", target: 'Ischios-jambiers' },
+          { id: 'ex11', name: 'Abducteurs à la machine', sets: 3, reps: '15', rest: 60, cue: 'Maintenir 1 seconde de contraction maximale en ouverture.', target: 'Moyen fessier' },
+          { id: 'ex12', name: 'Kickbacks poulie (Coup de pied fessier)', sets: 3, reps: '12/jambe', rest: 60, cue: 'Bloquer le bas du dos, le mouvement vient de la hanche.', target: 'Grand fessier' }
+        ]
+      },
+      pecs_epaules: {
+        id: 'pecs_epaules',
+        title: 'Pectoraux & Épaules (Hypertrophie)',
+        tag: 'Haut du corps',
+        color: 'from-rose-500 to-orange-500',
+        exercises: [
+          { id: 'ex13', name: 'Développé couché aux haltères', sets: 4, reps: '8-12', rest: 90, cue: 'Omoplates ancrées dans le banc, trajectoire fluide.', target: 'Pectoraux' },
+          { id: 'ex14', name: 'Développé incliné aux haltères / machine', sets: 4, reps: '10-12', rest: 90, cue: 'Banc incliné à 30°, cibler le haut du buste.', target: 'Haut des Pectoraux' },
+          { id: 'ex15', name: 'Écartés à la poulie / Pec Deck', sets: 3, reps: '12-15', rest: 60, cue: 'Coudes légèrement fléchis, étirement contrôlé.', target: 'Isolation Pecs' },
+          { id: 'ex16', name: "Élévations latérales haltères", sets: 4, reps: '12-15', rest: 60, cue: "Monter les coudes à hauteur d'épaules sans prendre d'élan.", target: 'Épaules' }
+        ]
+      },
+      cardio_recup: {
+        id: 'cardio_recup',
+        title: 'Cardio & Récupération Active',
+        tag: 'Endurance & Détox',
+        color: 'from-emerald-400 to-teal-600',
+        exercises: [
+          { id: 'ex17', name: 'Marche Inclinée sur Tapis (10-12% / 4.5 km/h)', sets: 1, reps: '30 min', rest: 0, cue: 'Garder une posture droite sans se tenir aux barres.', target: 'Endurance Fondamentale' },
+          { id: 'ex18', name: 'Étirements doux & Mobilité des chevilles', sets: 1, reps: '10 min', rest: 0, cue: 'Respirez profondément pour faire baisser le cortisol.', target: 'Récupération' }
+        ]
+      }
+    };
+
+    // --- CIRCULAR PROGRESS RING COMPONENT ---
+    const MacroRing = ({ value, max, label, unit, strokeColor, textColor }) => {
+      const radius = 28;
+      const circumference = 2 * Math.PI * radius;
+      const pct = Math.min(100, Math.round((value / (max || 1)) * 100));
+      const offset = circumference - (pct / 100) * circumference;
+
+      return (
+        <div className="bg-slate-900/90 border border-slate-800/90 rounded-2xl p-2.5 flex flex-col items-center shadow-lg">
+          <div className="relative w-16 h-16 flex items-center justify-center">
+            <svg className="w-16 h-16 -rotate-90" viewBox="0 0 68 68">
+              <circle cx="34" cy="34" r={radius} stroke="rgba(148,163,184,0.12)" strokeWidth="6" fill="transparent" />
+              <circle
+                cx="34" cy="34" r={radius}
+                stroke={strokeColor}
+                strokeWidth="6"
+                fill="transparent"
+                strokeDasharray={circumference}
+                strokeDashoffset={offset}
+                strokeLinecap="round"
+                style={{ transition: 'stroke-dashoffset 0.7s ease-out' }}
+              />
+            </svg>
+            <div className="absolute text-center">
+              <span className="text-xs font-extrabold text-white block leading-none">{Math.round(value)}</span>
+              <span className="text-[9px] text-slate-400">{unit}</span>
+            </div>
+          </div>
+          <span className={`text-[11px] font-bold mt-1 ${textColor}`}>{label}</span>
+          <span className="text-[9px] text-slate-500">Obj {max}{unit}</span>
+        </div>
+      );
+    };
+
+    // --- IMAGE COMPRESSION HELPER ---
+    function compressImageToBase64(file, maxWidth = 900) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          const img = new Image();
+          img.onload = () => {
+            const canvas = document.createElement('canvas');
+            const scale = Math.min(1, maxWidth / img.width);
+            canvas.width = img.width * scale;
+            canvas.height = img.height * scale;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+            resolve({
+              previewUrl: dataUrl,
+              base64: dataUrl.split(',')[1],
+              mimeType: 'image/jpeg'
+            });
+          };
+          img.onerror = reject;
+          img.src = e.target.result;
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    }
+
+    // --- MULTI-PROFILE LOCK SCREEN (NETFLIX STYLE) ---
+    function ProfileLockScreen({ onUnlock }) {
+      const [profiles, setProfiles] = useState(() => loadProfiles());
+      const [selected, setSelected] = useState(null);
+      const [pwdInput, setPwdInput] = useState('');
+      const [error, setError] = useState('');
+      const [creating, setCreating] = useState(false);
+
+      // New profile form
+      const [name, setName] = useState('');
+      const [role, setRole] = useState('Elora • Infirmière de nuit');
+      const [presetType, setPresetType] = useState('elora');
+      const [newPwd, setNewPwd] = useState('');
+      const [avatar, setAvatar] = useState('🌸');
+      const [gradient, setGradient] = useState('from-pink-500 to-purple-600');
+      const [kcal, setKcal] = useState(1850);
+      const [prot, setProt] = useState(115);
+
+      useEffect(() => {
+        if (profiles.length === 0) setCreating(true);
+      }, [profiles.length]);
+
+      const handleUnlock = async (e) => {
+        e.preventDefault();
+        setError('');
+        const h = await hashPassword(pwdInput);
+        if (h !== selected.passwordHash) {
+          setError('Mot de passe incorrect. Réessaie.');
+          setPwdInput('');
+          return;
+        }
+        // Exclusive single-user session via sessionStorage
+        sessionStorage.setItem(ACTIVE_SESSION_KEY, selected.id);
+        onUnlock(selected);
+      };
+
+      const handleCreateProfile = async (e) => {
+        e.preventDefault();
+        if (!name.trim() || newPwd.length < 4) {
+          setError('Entre un prénom et un mot de passe (4 caractères minimum).');
+          return;
+        }
+        const id = 'prof_' + Date.now();
+        const passwordHash = await hashPassword(newPwd);
+        const newProf = {
+          id,
+          name: name.trim(),
+          role: role.trim() || 'Athlète',
+          presetType,
+          avatar,
+          gradient,
+          passwordHash,
+          showCycle: presetType === 'elora'
+        };
+        const updated = [...profiles, newProf];
+        saveProfiles(updated);
+        setProfiles(updated);
+
+        // Initialize isolated data store
+        const initData = getDefaultProfileData(presetType);
+        initData.dailyTargets = {
+          calories: Number(kcal) || 2000,
+          protein: Number(prot) || 130,
+          carbs: Math.round(((Number(kcal) || 2000) * 0.45) / 4),
+          fat: Math.round(((Number(kcal) || 2000) * 0.25) / 9)
+        };
+        localStorage.setItem(`fitcare_data_${id}`, JSON.stringify(initData));
+
+        sessionStorage.setItem(ACTIVE_SESSION_KEY, id);
+        onUnlock(newProf);
+      };
+
+      const applyPreset = (type) => {
+        setPresetType(type);
+        if (type === 'elora') {
+          setName('Elora');
+          setRole('Infirmière de nuit • 22 ans');
+          setAvatar('🌸');
+          setGradient('from-pink-500 to-purple-600');
+          setKcal(1850);
+          setProt(115);
+        } else if (type === 'andy') {
+          setName('Andy');
+          setRole('Recomposition & Force');
+          setAvatar('🏋️‍♂️');
+          setGradient('from-blue-600 to-indigo-700');
+          setKcal(2550);
+          setProt(175);
+        } else {
+          setName('');
+          setRole('Fitness & Santé');
+          setAvatar('⚡');
+          setGradient('from-emerald-500 to-teal-600');
+          setKcal(2000);
+          setProt(130);
+        }
+      };
+
+      return (
+        <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-5 relative overflow-hidden">
+          {/* Ambient Glow */}
+          <div className="absolute -top-24 -left-24 w-72 h-72 bg-pink-600/20 rounded-full blur-3xl pointer-events-none" />
+          <div className="absolute -bottom-24 -right-24 w-72 h-72 bg-purple-600/20 rounded-full blur-3xl pointer-events-none" />
+
+          <div className="w-full max-w-md z-10 animate-fadeIn">
+            <div className="text-center mb-8">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900 border border-slate-800 text-pink-400 text-[11px] font-bold mb-3">
+                <Icon name="shield-check" className="w-3.5 h-3.5" /> Multi-Profils Isolés & Sécurisés
+              </div>
+              <h1 className="text-3xl font-black tracking-tight bg-gradient-to-r from-pink-400 via-purple-300 to-indigo-300 bg-clip-text text-transparent">
+                Fit & Care
+              </h1>
+              <p className="text-slate-400 text-xs mt-1">
+                {creating ? 'Configure un nouvel espace privé' : selected ? `Déverrouille l'espace de ${selected.name}` : 'Sélectionne ton profil pour te connecter'}
+              </p>
+            </div>
+
+            {/* PROFILE GRID */}
+            {!selected && !creating && (
+              <div className="grid grid-cols-2 gap-4">
+                {profiles.map((p) => (
+                  <button
+                    key={p.id}
+                    onClick={() => { setSelected(p); setError(''); setPwdInput(''); }}
+                    className="group bg-slate-900/90 border border-slate-800 hover:border-pink-500/60 rounded-3xl p-5 flex flex-col items-center text-center transition-all hover:-translate-y-1 shadow-xl"
+                  >
+                    <div className={`w-16 h-16 rounded-2xl bg-gradient-to-br ${p.gradient} flex items-center justify-center text-3xl shadow-lg mb-3 group-hover:scale-105 transition-transform`}>
+                      {p.avatar}
+                    </div>
+                    <span className="font-extrabold text-base text-white">{p.name}</span>
+                    <span className="text-[10px] text-slate-400 line-clamp-1 mt-0.5">{p.role}</span>
+                    <span className="mt-2.5 inline-flex items-center gap-1 text-[10px] font-semibold text-pink-400 bg-pink-500/10 px-2.5 py-0.5 rounded-full">
+                      <Icon name="lock" className="w-2.5 h-2.5" /> Protégé
+                    </span>
+                  </button>
+                ))}
+
+                <button
+                  onClick={() => { setCreating(true); setError(''); }}
+                  className="bg-slate-900/40 border-2 border-dashed border-slate-800 hover:border-slate-600 rounded-3xl p-5 flex flex-col items-center justify-center text-slate-400 hover:text-white transition-all"
+                >
+                  <div className="w-16 h-16 rounded-2xl bg-slate-900 flex items-center justify-center mb-3">
+                    <Icon name="plus" className="w-7 h-7" />
+                  </div>
+                  <span className="font-bold text-xs">Ajouter un profil</span>
+                </button>
+              </div>
+            )}
+
+            {/* PASSWORD UNLOCK CARD */}
+            {selected && !creating && (
+              <form onSubmit={handleUnlock} className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-5 animate-fadeIn">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <div className={`w-12 h-12 rounded-2xl bg-gradient-to-br ${selected.gradient} flex items-center justify-center text-2xl shadow-md`}>
+                      {selected.avatar}
+                    </div>
+                    <div>
+                      <h2 className="font-extrabold text-lg text-white">{selected.name}</h2>
+                      <p className="text-xs text-slate-400">{selected.role}</p>
+                    </div>
+                  </div>
+                  <button type="button" onClick={() => setSelected(null)} className="p-2 rounded-xl bg-slate-800 text-slate-400 hover:text-white">
+                    <Icon name="x" className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-slate-300 block mb-1.5">Mot de passe du profil</label>
+                  <input
+                    type="password"
+                    autoFocus
+                    value={pwdInput}
+                    onChange={(e) => setPwdInput(e.target.value)}
+                    placeholder="Entre ton mot de passe..."
+                    className="w-full bg-slate-950 border border-slate-800 focus:border-pink-500 rounded-2xl px-4 py-3.5 text-sm text-white focus:outline-none"
+                  />
+                  {error && <p className="text-rose-400 text-xs mt-2 font-medium">{error}</p>}
+                </div>
+
+                <button type="submit" className={`w-full py-3.5 rounded-2xl bg-gradient-to-r ${selected.gradient} text-white font-bold text-sm shadow-lg flex items-center justify-center gap-2 hover:opacity-95 transition`}>
+                  <Icon name="unlock" className="w-4 h-4" /> Déverrouiller mon espace
+                </button>
+              </form>
+            )}
+
+            {/* CREATE PROFILE CARD */}
+            {creating && (
+              <form onSubmit={handleCreateProfile} className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-4 animate-fadeIn">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-bold text-base text-white flex items-center gap-2">
+                    <Icon name="user-plus" className="w-4 h-4 text-pink-400" /> Créer un profil privé
+                  </h2>
+                  {profiles.length > 0 && (
+                    <button type="button" onClick={() => setCreating(false)} className="p-1.5 rounded-lg bg-slate-800 text-slate-400">
+                      <Icon name="x" className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Quick Presets */}
+                <div>
+                  <span className="text-[11px] text-slate-400 block mb-1.5">Modèle rapide :</span>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button type="button" onClick={() => applyPreset('elora')} className={`py-2 px-2 rounded-xl text-xs font-bold border ${presetType === 'elora' ? 'bg-pink-500/20 border-pink-500 text-pink-300' : 'bg-slate-950 border-slate-800 text-slate-400'}`}>🌸 Elora</button>
+                    <button type="button" onClick={() => applyPreset('andy')} className={`py-2 px-2 rounded-xl text-xs font-bold border ${presetType === 'andy' ? 'bg-blue-500/20 border-blue-500 text-blue-300' : 'bg-slate-950 border-slate-800 text-slate-400'}`}>🏋️‍♂️ Andy</button>
+                    <button type="button" onClick={() => applyPreset('custom')} className={`py-2 px-2 rounded-xl text-xs font-bold border ${presetType === 'custom' ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300' : 'bg-slate-950 border-slate-800 text-slate-400'}`}>⚡ Autre</button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] text-slate-400 block mb-1">Prénom</label>
+                    <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Prénom" className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white" />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-slate-400 block mb-1">Mot de passe (min 4)</label>
+                    <input type="password" value={newPwd} onChange={(e) => setNewPwd(e.target.value)} placeholder="••••" className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white" />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[11px] text-slate-400 block mb-1">Sous-titre / Objectif</label>
+                  <input type="text" value={role} onChange={(e) => setRole(e.target.value)} placeholder="Ex: Infirmière de nuit • 22 ans" className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white" />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] text-slate-400 block mb-1">Objectif Calories</label>
+                    <input type="number" value={kcal} onChange={(e) => setKcal(e.target.value)} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white" />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-slate-400 block mb-1">Objectif Protéines (g)</label>
+                    <input type="number" value={prot} onChange={(e) => setProt(e.target.value)} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white" />
+                  </div>
+                </div>
+
+                {error && <p className="text-rose-400 text-xs font-medium">{error}</p>}
+
+                <button type="submit" className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-pink-500 to-purple-600 text-white font-bold text-xs shadow-lg">
+                  Créer et ouvrir mon profil
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    // --- MAIN APP COMPONENT ---
+    function App() {
+      const [activeProfile, setActiveProfile] = useState(() => {
+        const sid = sessionStorage.getItem(ACTIVE_SESSION_KEY);
+        if (!sid) return null;
+        return loadProfiles().find(p => p.id === sid) || null;
+      });
+
+      const [profileData, setProfileData] = useState(null);
+      const [activeTab, setActiveTab] = useState('planning');
+      const [viewDate, setViewDate] = useState(() => { const d = new Date(); d.setHours(0,0,0,0); return d; });
+      const [selectedDateStr, setSelectedDateStr] = useState(() => new Date().toISOString().split('T')[0]);
+      const [calendarView, setCalendarView] = useState('week');
+      const [quoteIndex, setQuoteIndex] = useState(0);
+
+      // Manual & Gemini Photo Meal States
+      const [manualMeal, setManualMeal] = useState({ name: '', calories: '', protein: '', carbs: '', fat: '' });
+      const [aiMealDraft, setAiMealDraft] = useState(null); // Stores initial AI prediction to compare with user edits!
+      const [photoPreview, setPhotoPreview] = useState(null);
+      const [photoBase64, setPhotoBase64] = useState(null);
+      const [userMealNote, setUserMealNote] = useState('');
+      const [isAnalyzingPhoto, setIsAnalyzingPhoto] = useState(false);
+      const [aiError, setAiError] = useState('');
+      const [aiTip, setAiTip] = useState('');
+      const [aiIngredients, setAiIngredients] = useState([]);
+      const [showCalibrationModal, setShowCalibrationModal] = useState(false);
+
+      // Load isolated data when profile unlocks
+      useEffect(() => {
+        if (!activeProfile) {
+          setProfileData(null);
+          return;
+        }
+        const raw = localStorage.getItem(`fitcare_data_${activeProfile.id}`);
+        if (raw) {
+          setProfileData(JSON.parse(raw));
+        } else {
+          const def = getDefaultProfileData(activeProfile.presetType);
+          localStorage.setItem(`fitcare_data_${activeProfile.id}`, JSON.stringify(def));
+          setProfileData(def);
+        }
+      }, [activeProfile]);
+
+      // Persist isolated data changes
+      const updateData = (updater) => {
+        setProfileData(prev => {
+          const next = typeof updater === 'function' ? updater(prev) : { ...prev, ...updater };
+          if (activeProfile) {
+            localStorage.setItem(`fitcare_data_${activeProfile.id}`, JSON.stringify(next));
+          }
+          return next;
+        });
+      };
+
+      const handleLockProfile = () => {
+        sessionStorage.removeItem(ACTIVE_SESSION_KEY);
+        setActiveProfile(null);
+        setProfileData(null);
+      };
+
+      const triggerConfetti = () => {
+        if (window.confetti) {
+          window.confetti({ particleCount: 90, spread: 70, origin: { y: 0.65 } });
+        }
+      };
+
+      if (!activeProfile || !profileData) {
+        return <ProfileLockScreen onUnlock={(prof) => setActiveProfile(prof)} />;
+      }
+
+      const {
+        nightShifts = [],
+        lastPeriodDate = new Date().toISOString().split('T')[0],
+        cycleLength = 28,
+        waterIntake = 1250,
+        stepCount = 10000,
+        weight = 56,
+        mealLogs = [],
+        calibrationHistory = [],
+        dailyTargets = { calories: 1850, protein: 115, carbs: 200, fat: 60 },
+        completedWorkouts = {},
+        streak = 1
+      } = profileData;
+
+      const motivations = activeProfile.presetType === 'elora' ? MOTIVATIONS_ELORA : MOTIVATIONS_CUSTOM;
+
+      // Cycle calculation
+      const cycleInfo = useMemo(() => {
+        const today = new Date(); today.setHours(0,0,0,0);
+        const start = new Date(lastPeriodDate); start.setHours(0,0,0,0);
+        const diffTime = Math.max(0, today - start);
+        const currentDay = (Math.floor(diffTime / (1000 * 60 * 60 * 24)) % cycleLength) + 1;
+        if (currentDay <= 5) return { day: currentDay, name: 'Phase Menstruelle 🩸', subtitle: 'Règles & Régénération', color: 'from-rose-500 to-red-600', badgeBg: 'bg-rose-500/20 text-rose-300 border-rose-500/40' };
+        if (currentDay <= 13) return { day: currentDay, name: 'Phase Folliculaire ✨', subtitle: 'Montée des Estrogènes - Peak Forme !', color: 'from-purple-500 to-pink-500', badgeBg: 'bg-purple-500/20 text-purple-300 border-purple-500/40' };
+        if (currentDay <= 16) return { day: currentDay, name: 'Phase Ovulatoire 🌟', subtitle: "Pic d'Énergie & Ovulation", color: 'from-amber-500 to-pink-500', badgeBg: 'bg-amber-500/20 text-amber-300 border-amber-500/40' };
+        return { day: currentDay, name: 'Phase Lutéale 🌙', subtitle: 'Progestérone Élevée & SPM', color: 'from-indigo-600 to-purple-800', badgeBg: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40' };
+      }, [lastPeriodDate, cycleLength]);
+
+      // Schedule Mapping
+      const scheduleMapping = useMemo(() => {
+        const mapping = {};
+        const workoutKeys = activeProfile.presetType === 'andy'
+          ? ['pecs_epaules', 'dos_posture', 'jambes_quads', 'pecs_epaules', 'jambes_ischios']
+          : ['jambes_quads', 'dos_posture', 'jambes_ischios', 'pecs_epaules', 'cardio_recup'];
+        const daysToMap = calendarView === 'month'
+          ? Array.from({length: 42}).map((_, i) => { const d = new Date(viewDate.getFullYear(), viewDate.getMonth(), 1); d.setDate(d.getDate() - (d.getDay()||7) + 1 + i); return d; })
+          : Array.from({length: 7}).map((_, i) => { const d = new Date(viewDate); const day = d.getDay()||7; if(day!==1) d.setDate(d.getDate()-(day-1)); d.setDate(d.getDate()+i); return d; });
+
+        let keyIdx = 0;
+        daysToMap.forEach(d => {
+          const dateStr = d.toISOString().split('T')[0];
+          if (nightShifts.includes(dateStr)) {
+            mapping[dateStr] = { type: 'REST', label: 'Repos Post-Garde' };
+          } else {
+            mapping[dateStr] = { type: 'WORKOUT', label: WORKOUT_DATABASE[workoutKeys[keyIdx % workoutKeys.length]].title, workoutId: workoutKeys[keyIdx % workoutKeys.length] };
+            keyIdx++;
+          }
+        });
+        return mapping;
+      }, [viewDate, calendarView, nightShifts, activeProfile.presetType]);
+
+      const currentSchedule = scheduleMapping[selectedDateStr];
+      const activeWorkout = currentSchedule && currentSchedule.type === 'WORKOUT' ? WORKOUT_DATABASE[currentSchedule.workoutId] : null;
+
+      const nutritionTotals = useMemo(() => {
+        return mealLogs.reduce((acc, m) => ({
+          calories: acc.calories + (Number(m.calories) || 0),
+          protein: acc.protein + (Number(m.protein) || 0),
+          carbs: acc.carbs + (Number(m.carbs) || 0),
+          fat: acc.fat + (Number(m.fat) || 0)
+        }), { calories: 0, protein: 0, carbs: 0, fat: 0 });
+      }, [mealLogs]);
+
+      // --- GEMINI PHOTO HANDLERS & CALIBRATION LOOP ---
+      const handlePhotoSelected = async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        setAiError('');
+        setAiTip('');
+        setAiIngredients([]);
+        try {
+          const compressed = await compressImageToBase64(file);
+          setPhotoPreview(compressed.previewUrl);
+          setPhotoBase64(compressed.base64);
+          await runGeminiAnalysis(compressed.base64, compressed.mimeType);
+        } catch (err) {
+          setAiError("Impossible de lire l'image : " + err.message);
+        }
+      };
+
+      const runGeminiAnalysis = async (b64 = photoBase64, mime = 'image/jpeg') => {
+        if (!b64) return;
+        setIsAnalyzingPhoto(true);
+        setAiError('');
+        try {
+          const res = await fetch('/api/analyze-meal', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              imageBase64: b64,
+              mimeType: mime,
+              calibrationHistory: calibrationHistory.slice(-15),
+              userNote: userMealNote,
+              profileGoal: `${dailyTargets.calories} kcal/jour, ${dailyTargets.protein}g protéines`
+            })
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Erreur lors de l’analyse Gemini');
+
+          const predicted = {
+            name: data.mealName || 'Repas analysé',
+            calories: Math.round(data.total?.kcal || 0),
+            protein: Math.round(data.total?.prot || 0),
+            carbs: Math.round(data.total?.carb || 0),
+            fat: Math.round(data.total?.fat || 0)
+          };
+
+          setManualMeal({
+            name: predicted.name,
+            calories: predicted.calories.toString(),
+            protein: predicted.protein.toString(),
+            carbs: predicted.carbs.toString(),
+            fat: predicted.fat.toString()
+          });
+          setAiMealDraft(predicted);
+          setAiTip(data.tip || '');
+          setAiIngredients(data.ingredients || []);
+        } catch (err) {
+          setAiError(err.message);
+        } finally {
+          setIsAnalyzingPhoto(false);
+        }
+      };
+
+      const saveMealWithCalibration = () => {
+        if (!manualMeal.name) return;
+        const finalKcal = Number(manualMeal.calories) || 0;
+        const finalProt = Number(manualMeal.protein) || 0;
+        const finalCarb = Number(manualMeal.carbs) || 0;
+        const finalFat = Number(manualMeal.fat) || 0;
+
+        let nextCalibration = [...calibrationHistory];
+        let learned = false;
+
+        // If Gemini predicted this meal and the user edited the numbers/name -> store calibration example!
+        if (aiMealDraft) {
+          const diffKcal = Math.abs(finalKcal - aiMealDraft.calories);
+          const diffProt = Math.abs(finalProt - aiMealDraft.protein);
+          if (diffKcal >= 15 || diffProt >= 3 || userMealNote.trim()) {
+            nextCalibration.push({
+              date: new Date().toISOString().split('T')[0],
+              mealName: manualMeal.name,
+              aiKcal: aiMealDraft.calories,
+              aiProt: aiMealDraft.protein,
+              realKcal: finalKcal,
+              realProt: finalProt,
+              realCarb: finalCarb,
+              realFat: finalFat,
+              note: userMealNote.trim()
+            });
+            learned = true;
+          }
+        }
+
+        const newEntry = {
+          id: Date.now().toString(),
+          name: manualMeal.name,
+          calories: finalKcal,
+          protein: finalProt,
+          carbs: finalCarb,
+          fat: finalFat,
+          fromAi: Boolean(aiMealDraft),
+          calibrated: learned
+        };
+
+        updateData(prev => ({
+          ...prev,
+          mealLogs: [newEntry, ...(prev.mealLogs || [])],
+          calibrationHistory: nextCalibration.slice(-25)
+        }));
+
+        // Reset form
+        setManualMeal({ name: '', calories: '', protein: '', carbs: '', fat: '' });
+        setAiMealDraft(null);
+        setPhotoPreview(null);
+        setPhotoBase64(null);
+        setUserMealNote('');
+        setAiTip('');
+        setAiIngredients([]);
+        triggerConfetti();
+      };
+
+      const navTabs = [
+        { id: 'planning', label: 'Plan', icon: 'calendar-days' },
+        { id: 'workout', label: 'Séance', icon: 'dumbbell' },
+        ...(activeProfile.showCycle !== false ? [{ id: 'cycle', label: 'Cycle', icon: 'flower-2' }] : []),
+        { id: 'nutrition', label: 'Miam', icon: 'utensils' },
+        { id: 'health', label: 'Santé', icon: 'footprints' },
+        { id: 'measurements', label: 'Corps', icon: 'ruler' },
+        { id: 'summary', label: 'Bilan', icon: 'trophy' }
+      ];
+
+      return (
+        <div className="max-w-md mx-auto min-h-screen bg-slate-950 text-slate-100 flex flex-col shadow-2xl relative border-x border-slate-900">
+
+          {/* PREMIUM HERO HEADER */}
+          <header className={`bg-gradient-to-br ${activeProfile.gradient} px-4 pt-4 pb-6 rounded-b-3xl shadow-xl relative overflow-hidden`}>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-white/20 backdrop-blur-md flex items-center justify-center text-2xl shadow-inner border border-white/20">
+                  {activeProfile.avatar}
+                </div>
+                <div>
+                  <div className="flex items-center gap-1.5">
+                    <h1 className="text-base font-black text-white leading-none">{activeProfile.name}</h1>
+                    <span className="bg-black/25 text-white text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-0.5">
+                      <Icon name="flame" className="w-3 h-3 text-amber-300" /> {streak}j
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-white/80 mt-1">{activeProfile.role}</p>
+                </div>
+              </div>
+
+              <button
+                onClick={handleLockProfile}
+                title="Verrouiller et changer de profil"
+                className="flex items-center gap-1.5 text-xs bg-black/25 hover:bg-black/40 text-white px-3 py-2 rounded-xl border border-white/15 backdrop-blur-md transition active:scale-95 font-semibold"
+              >
+                <Icon name="log-out" className="w-3.5 h-3.5" />
+                <span>Changer</span>
+              </button>
+            </div>
+
+            {/* QUICK CALORIE & MACRO STRIP */}
+            <div className="mt-4 bg-black/20 backdrop-blur-md rounded-2xl p-3 border border-white/15 flex items-center justify-between">
+              <div>
+                <span className="text-[10px] uppercase tracking-wider text-white/75 font-semibold block">Reste aujourd'hui</span>
+                <span className="text-xl font-black text-white">
+                  {Math.max(0, dailyTargets.calories - nutritionTotals.calories)} <span className="text-xs font-normal text-white/80">kcal</span>
+                </span>
+              </div>
+              <div className="text-right">
+                <span className="text-[10px] text-white/75 block">Protéines</span>
+                <span className="text-sm font-extrabold text-white">{nutritionTotals.protein} / {dailyTargets.protein}g</span>
+              </div>
+            </div>
+          </header>
+
+          {/* MAIN CONTENT */}
+          <main className="flex-1 px-4 pt-4 pb-28 space-y-4">
+
+            {/* CYCLE BANNER (if enabled for profile) */}
+            {activeProfile.showCycle !== false && (
+              <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3 flex items-center justify-between shadow-md">
+                <div className="flex items-center gap-2.5">
+                  <div className={`px-2.5 py-1 rounded-full text-xs font-extrabold border ${cycleInfo.badgeBg} flex items-center gap-1`}>
+                    <Icon name="flower-2" className="w-3.5 h-3.5 animate-spin-slow" />
+                    <span>J{cycleInfo.day}</span>
+                  </div>
+                  <div>
+                    <span className="text-xs font-bold text-slate-200 block leading-tight">{cycleInfo.name}</span>
+                    <span className="text-[10px] text-slate-400">{cycleInfo.subtitle}</span>
+                  </div>
+                </div>
+                <button onClick={() => setActiveTab('cycle')} className="text-[11px] font-bold text-pink-400 hover:text-pink-300 flex items-center gap-0.5 bg-pink-500/10 px-2.5 py-1 rounded-lg border border-pink-500/20">
+                  <span>Cycle</span>
+                  <Icon name="chevron-right" className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* MOTIVATION CARD */}
+            <div className="bg-gradient-to-r from-slate-900 via-purple-950/30 to-slate-900 border border-purple-500/20 rounded-2xl p-3.5 relative overflow-hidden shadow-lg">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-pink-400 text-[11px] font-bold uppercase tracking-wider">
+                  <Icon name="sparkles" className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Focus du jour</span>
+                </div>
+                <button onClick={() => setQuoteIndex((prev) => (prev + 1) % motivations.length)} className="text-[11px] text-slate-400 hover:text-white flex items-center gap-1">
+                  <Icon name="rotate-ccw" className="w-3 h-3" /> Autre
+                </button>
+              </div>
+              <p className="text-xs text-slate-200 mt-1.5 italic font-medium leading-relaxed">
+                "{motivations[quoteIndex % motivations.length]}"
+              </p>
+            </div>
+
+            {/* TAB 1: PLANNING */}
+            {activeTab === 'planning' && (
+              <div className="space-y-4 animate-fadeIn">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                      <Icon name="calendar-days" className="w-4 h-4 text-pink-400" /> Planning & Gardes
+                    </h2>
+                    <p className="text-[11px] text-slate-400">Séances adaptées à ton rythme</p>
+                  </div>
+                  <div className="bg-slate-900 p-1 rounded-xl flex items-center border border-slate-800">
+                    <button onClick={() => setCalendarView('week')} className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${calendarView === 'week' ? 'bg-pink-500 text-white' : 'text-slate-400'}`}>Semaine</button>
+                    <button onClick={() => setCalendarView('month')} className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${calendarView === 'month' ? 'bg-pink-500 text-white' : 'text-slate-400'}`}>Mois</button>
+                  </div>
+                </div>
+
+                <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3 shadow-md">
+                  <div className="grid grid-cols-7 gap-1 mb-2">
+                    {['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'].map(d => (
+                      <div key={d} className="text-center font-bold text-slate-500 text-[10px]">{d}</div>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-7 gap-1.5">
+                    {Array.from({length: calendarView === 'month' ? 42 : 7}).map((_, i) => {
+                      const d = new Date(viewDate);
+                      if(calendarView === 'week') {
+                        const day = d.getDay()||7;
+                        if(day!==1) d.setDate(d.getDate()-(day-1));
+                        d.setDate(d.getDate() + i);
+                      } else {
+                        d.setDate(1);
+                        d.setDate(d.getDate() - (d.getDay()||7) + 1 + i);
+                      }
+                      const dateStr = d.toISOString().split('T')[0];
+                      const isSelected = selectedDateStr === dateStr;
+                      const isNight = nightShifts.includes(dateStr);
+                      const isDone = completedWorkouts[dateStr];
+
+                      return (
+                        <button key={dateStr} onClick={() => setSelectedDateStr(dateStr)} className={`flex flex-col items-center py-2 px-1 rounded-xl transition text-center border ${isSelected ? 'border-pink-500 bg-pink-500/15 ring-2 ring-pink-500/30' : 'border-slate-800/80 bg-slate-950/60 hover:bg-slate-800'}`}>
+                          <span className={`font-bold ${isSelected ? 'text-pink-400' : 'text-slate-300'} text-xs`}>{d.getDate()}</span>
+                          <div className="mt-1 flex items-center justify-center">
+                            {isNight ? <Icon name="moon" className="w-3 h-3 text-indigo-400" /> : isDone ? <Icon name="check" className="w-3 h-3 text-emerald-400" /> : <Icon name="dumbbell" className="w-3 h-3 text-slate-600" />}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-3 shadow-md">
+                  <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                    <div>
+                      <h3 className="font-bold text-slate-100 text-sm capitalize">
+                        {new Date(selectedDateStr).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}
+                      </h3>
+                      <p className="text-xs text-slate-400">{nightShifts.includes(selectedDateStr) ? 'Nuit de garde programmée' : 'Journée standard'}</p>
+                    </div>
+                    <button
+                      onClick={() => updateData(prev => ({
+                        ...prev,
+                        nightShifts: prev.nightShifts.includes(selectedDateStr)
+                          ? prev.nightShifts.filter(d => d !== selectedDateStr)
+                          : [...prev.nightShifts, selectedDateStr]
+                      }))}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 border transition ${nightShifts.includes(selectedDateStr) ? 'bg-indigo-600/30 text-indigo-300 border-indigo-500/40' : 'bg-slate-800 text-slate-300 border-slate-700'}`}
+                    >
+                      <Icon name="moon" className="w-3.5 h-3.5" />
+                      <span>{nightShifts.includes(selectedDateStr) ? 'Garde Cochée' : '+ Garde'}</span>
+                    </button>
+                  </div>
+
+                  {nightShifts.includes(selectedDateStr) ? (
+                    <div className="bg-indigo-950/40 border border-indigo-500/20 rounded-xl p-3 text-center space-y-1">
+                      <h4 className="text-xs font-bold text-indigo-300">Repos Post-Garde Obligatoire</h4>
+                      <p className="text-[11px] text-slate-400">Priorité absolue au sommeil pour récupérer !</p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs text-slate-400">Séance prévue :</span>
+                        <span className="text-xs font-bold text-pink-400">{currentSchedule?.label || 'Aucune'}</span>
+                      </div>
+                      {activeWorkout && (
+                        <div className="bg-slate-950 rounded-xl p-3 border border-slate-800 flex items-center justify-between">
+                          <div>
+                            <span className="text-xs font-bold text-slate-200 block">{activeWorkout.title}</span>
+                            <span className="text-[11px] text-slate-400">{activeWorkout.exercises.length} exercices ciblés</span>
+                          </div>
+                          <button onClick={() => setActiveTab('workout')} className="bg-gradient-to-r from-pink-500 to-purple-500 text-white text-xs font-bold px-3.5 py-2 rounded-xl shadow-md">
+                            Démarrer
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 2: WORKOUT */}
+            {activeTab === 'workout' && (
+              <div className="space-y-4 animate-fadeIn">
+                {activeWorkout ? (
+                  <>
+                    <div className={`bg-gradient-to-r ${activeWorkout.color} rounded-2xl p-4 text-white shadow-lg space-y-2`}>
+                      <div className="flex items-center justify-between">
+                        <span className="bg-black/30 backdrop-blur-md text-white text-[10px] font-bold px-2.5 py-1 rounded-full uppercase tracking-wider">{activeWorkout.tag}</span>
+                        <button
+                          onClick={() => {
+                            const nextVal = completedWorkouts[selectedDateStr] ? null : activeWorkout.id;
+                            updateData(prev => ({
+                              ...prev,
+                              completedWorkouts: { ...prev.completedWorkouts, [selectedDateStr]: nextVal },
+                              streak: nextVal ? (prev.streak || 0) + 1 : prev.streak
+                            }));
+                            if (nextVal) triggerConfetti();
+                          }}
+                          className={`px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1 ${completedWorkouts[selectedDateStr] ? 'bg-emerald-500 text-white' : 'bg-white/20 text-white'}`}
+                        >
+                          <Icon name="check-circle-2" className="w-3.5 h-3.5" />
+                          <span>{completedWorkouts[selectedDateStr] ? 'Séance Validée !' : 'Valider'}</span>
+                        </button>
+                      </div>
+                      <h2 className="text-lg font-extrabold">{activeWorkout.title}</h2>
+                    </div>
+
+                    <div className="space-y-3">
+                      {activeWorkout.exercises.map((ex, idx) => (
+                        <div key={ex.id} className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-2.5">
+                          <div>
+                            <span className="text-[10px] font-bold text-pink-400 uppercase tracking-wider">Ex {idx + 1} • {ex.target}</span>
+                            <h3 className="font-bold text-slate-100 text-sm">{ex.name}</h3>
+                            <p className="text-xs text-slate-400">{ex.sets} séries × {ex.reps} reps • Repos {ex.rest}s</p>
+                          </div>
+                          <div className="bg-slate-950 rounded-xl p-2.5 border border-slate-800/80 text-xs text-slate-300 flex items-start gap-2">
+                            <Icon name="info" className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                            <p><strong className="text-emerald-400">Exécution :</strong> {ex.cue}</p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-center py-12 space-y-3 bg-slate-900/50 rounded-2xl border border-slate-800">
+                    <Icon name="moon" className="w-12 h-12 text-indigo-400 mx-auto" />
+                    <h3 className="font-bold text-slate-200">Jour de Repos Post-Garde</h3>
+                    <p className="text-xs text-slate-400 max-w-xs mx-auto">Aucun entraînement lourd aujourd'hui. Profite pour récupérer !</p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* TAB 3: CYCLE */}
+            {activeTab === 'cycle' && (
+              <div className="space-y-4 animate-fadeIn">
+                <div>
+                  <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                    <Icon name="flower-2" className="w-4 h-4 text-pink-400" /> Cycle & Phases Hormonales
+                  </h2>
+                  <p className="text-xs text-slate-400">Adapter ses charges & comprendre les fluctuations de poids</p>
+                </div>
+                <div className={`bg-gradient-to-r ${cycleInfo.color} rounded-2xl p-4 text-white shadow-xl space-y-2`}>
+                  <span className="bg-black/30 backdrop-blur-md text-white text-[10px] font-extrabold px-3 py-1 rounded-full uppercase">Jour {cycleInfo.day} sur {cycleLength}</span>
+                  <h3 className="text-xl font-extrabold">{cycleInfo.name}</h3>
+                  <p className="text-xs text-white/90">{cycleInfo.subtitle}</p>
+                </div>
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+                  <label className="text-xs font-bold text-slate-300 block">Date du 1er jour des dernières règles</label>
+                  <input
+                    type="date"
+                    value={lastPeriodDate}
+                    onChange={(e) => updateData({ lastPeriodDate: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-100 text-xs"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* TAB 4: NUTRITION & GEMINI PHOTO CALIBRATION */}
+            {activeTab === 'nutrition' && (
+              <div className="space-y-4 animate-fadeIn">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                      <Icon name="utensils" className="w-4 h-4 text-pink-400" /> Nutrition & Gemini Vision
+                    </h2>
+                    <p className="text-[11px] text-slate-400">Photo IA auto-calibrée sur tes portions</p>
+                  </div>
+                  <button
+                    onClick={() => setShowCalibrationModal(!showCalibrationModal)}
+                    className="text-[11px] font-bold px-2.5 py-1.5 rounded-xl bg-purple-500/15 text-purple-300 border border-purple-500/30 flex items-center gap-1"
+                  >
+                    <Icon name="brain" className="w-3.5 h-3.5" />
+                    <span>Mémoire ({calibrationHistory.length})</span>
+                  </button>
+                </div>
+
+                {/* CALIBRATION MEMORY DRAWER */}
+                {showCalibrationModal && (
+                  <div className="bg-purple-950/30 border border-purple-500/30 rounded-2xl p-3.5 space-y-2 animate-fadeIn">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-purple-300 flex items-center gap-1.5">
+                        <Icon name="sparkles" className="w-3.5 h-3.5" /> Apprentissage IA de {activeProfile.name}
+                      </span>
+                      {calibrationHistory.length > 0 && (
+                        <button
+                          onClick={() => updateData({ calibrationHistory: [] })}
+                          className="text-[10px] text-rose-400 hover:underline"
+                        >
+                          Réinitialiser
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-300 leading-relaxed">
+                      Chaque fois que tu corriges les calories ou protéines estimées par Gemini avant d'ajouter un repas, l'IA mémorise tes vraies portions et marques pour les prochaines photos.
+                    </p>
+                    {calibrationHistory.length > 0 ? (
+                      <div className="max-h-32 overflow-y-auto space-y-1.5 pt-1">
+                        {calibrationHistory.slice().reverse().map((c, idx) => (
+                          <div key={idx} className="bg-slate-950/80 border border-slate-800 rounded-lg p-2 text-[10px] flex justify-between">
+                            <span className="font-bold text-slate-200">{c.mealName}</span>
+                            <span className="text-emerald-400">{c.realKcal} kcal • {c.realProt}g P</span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[10px] text-slate-500 italic">Aucune correction enregistrée pour le moment.</p>
+                    )}
+                  </div>
+                )}
+
+                {/* APPLE FITNESS STYLE RINGS */}
+                <div className="grid grid-cols-3 gap-2.5">
+                  <MacroRing value={nutritionTotals.protein} max={dailyTargets.protein} label="Protéines" unit="g" strokeColor="#ec4899" textColor="text-pink-400" />
+                  <MacroRing value={nutritionTotals.carbs} max={dailyTargets.carbs} label="Glucides" unit="g" strokeColor="#f59e0b" textColor="text-amber-400" />
+                  <MacroRing value={nutritionTotals.fat} max={dailyTargets.fat} label="Lipides" unit="g" strokeColor="#10b981" textColor="text-emerald-400" />
+                </div>
+
+                {/* GEMINI PHOTO SCANNER CARD */}
+                <div className="bg-gradient-to-br from-slate-900 to-purple-950/30 border border-pink-500/30 rounded-2xl p-4 space-y-3 shadow-lg">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-xs font-extrabold text-white flex items-center gap-1.5">
+                        <Icon name="camera" className="w-4 h-4 text-pink-400" /> Scanner un repas (Gemini AI)
+                      </h3>
+                      <p className="text-[10px] text-slate-400">Prends ton assiette en photo pour remplir les macros</p>
+                    </div>
+                    <label className="cursor-pointer bg-gradient-to-r from-pink-500 to-purple-600 hover:opacity-95 text-white text-xs font-bold px-3.5 py-2 rounded-xl shadow-md flex items-center gap-1.5 transition active:scale-95">
+                      <Icon name="camera" className="w-3.5 h-3.5" />
+                      <span>Photo</span>
+                      <input type="file" accept="image/*" capture="environment" onChange={handlePhotoSelected} className="hidden" />
+                    </label>
+                  </div>
+
+                  {/* Optional context note before or after photo */}
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={userMealNote}
+                      onChange={(e) => setUserMealNote(e.target.value)}
+                      placeholder="Précision optionnelle (ex: sauce au skyr, 180g pâtes crues)..."
+                      className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-[11px] text-slate-200 focus:border-pink-500 focus:outline-none"
+                    />
+                    {photoBase64 && (
+                      <button
+                        onClick={() => runGeminiAnalysis()}
+                        disabled={isAnalyzingPhoto}
+                        className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-pink-300 text-[11px] font-bold border border-pink-500/30"
+                      >
+                        Recalculer
+                      </button>
+                    )}
+                  </div>
+
+                  {photoPreview && (
+                    <div className="relative rounded-xl overflow-hidden border border-slate-800 max-h-44 flex justify-center bg-black">
+                      <img src={photoPreview} alt="Repas" className="object-cover w-full max-h-44" />
+                      {isAnalyzingPhoto && (
+                        <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm flex flex-col items-center justify-center gap-2">
+                          <div className="w-7 h-7 border-2 border-pink-500 border-t-transparent rounded-full animate-spin" />
+                          <span className="text-xs font-bold text-pink-300">Analyse des aliments & calibration...</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {aiError && (
+                    <div className="bg-rose-950/50 border border-rose-500/40 rounded-xl p-2.5 text-[11px] text-rose-300">
+                      {aiError}
+                    </div>
+                  )}
+
+                  {aiTip && (
+                    <div className="bg-emerald-950/40 border border-emerald-500/30 rounded-xl p-2.5 text-[11px] text-emerald-300 flex items-start gap-2">
+                      <Icon name="sparkles" className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div>
+                        <p>{aiTip}</p>
+                        {aiIngredients.length > 0 && (
+                          <p className="text-[10px] text-slate-400 mt-1">
+                            Détecté : {aiIngredients.map(i => `${i.name} (~${i.grams}g)`).join(', ')}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* MEAL FORM (AUTO-FILLED BY GEMINI OR MANUAL + CALIBRATION) */}
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-200">
+                      {aiMealDraft ? 'Vérifie ou corrige (pour entraîner Gemini)' : 'Ajout rapide / manuel'}
+                    </span>
+                    {aiMealDraft && (
+                      <span className="text-[10px] bg-pink-500/20 text-pink-300 px-2 py-0.5 rounded-full font-semibold">
+                        Pré-rempli par IA
+                      </span>
+                    )}
+                  </div>
+
+                  <input
+                    type="text"
+                    placeholder="Nom du plat (ex: Poulet grillé, riz basmati & skyr)"
+                    value={manualMeal.name}
+                    onChange={(e) => setManualMeal({...manualMeal, name: e.target.value})}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-100"
+                  />
+
+                  <div className="grid grid-cols-4 gap-2">
+                    <div>
+                      <label className="text-[10px] text-slate-400 block mb-0.5">Kcal</label>
+                      <input type="number" placeholder="0" value={manualMeal.calories} onChange={(e) => setManualMeal({...manualMeal, calories: e.target.value})} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-white font-bold" />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-pink-400 block mb-0.5">Prot (g)</label>
+                      <input type="number" placeholder="0" value={manualMeal.protein} onChange={(e) => setManualMeal({...manualMeal, protein: e.target.value})} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-white font-bold" />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-amber-400 block mb-0.5">Gluc (g)</label>
+                      <input type="number" placeholder="0" value={manualMeal.carbs} onChange={(e) => setManualMeal({...manualMeal, carbs: e.target.value})} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-white font-bold" />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-emerald-400 block mb-0.5">Lip (g)</label>
+                      <input type="number" placeholder="0" value={manualMeal.fat} onChange={(e) => setManualMeal({...manualMeal, fat: e.target.value})} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-white font-bold" />
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={saveMealWithCalibration}
+                    className="w-full bg-gradient-to-r from-pink-500 to-purple-600 hover:opacity-95 text-white text-xs font-extrabold py-3 rounded-xl transition shadow-lg flex items-center justify-center gap-1.5"
+                  >
+                    <Icon name="check" className="w-4 h-4" />
+                    <span>{aiMealDraft ? 'Valider & Calibrer Gemini' : '+ Ajouter au Journal'}</span>
+                  </button>
+                </div>
+
+                {/* TODAY MEALS LIST */}
+                <div className="space-y-2">
+                  {mealLogs.map(meal => (
+                    <div key={meal.id} className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3 flex justify-between items-center text-xs">
+                      <div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-bold text-slate-100">{meal.name}</span>
+                          {meal.calibrated && (
+                            <span className="text-[9px] bg-purple-500/20 text-purple-300 px-1.5 py-0.5 rounded font-bold">Calibré IA</span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-400 mt-0.5">
+                          <strong className="text-white">{meal.calories} kcal</strong> • {meal.protein}g P • {meal.carbs || 0}g G • {meal.fat || 0}g L
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => updateData(prev => ({ ...prev, mealLogs: prev.mealLogs.filter(m => m.id !== meal.id) }))}
+                        className="p-2 text-slate-500 hover:text-rose-400"
+                      >
+                        <Icon name="trash-2" className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 5: SANTÉ */}
+            {activeTab === 'health' && (
+              <div className="space-y-4 animate-fadeIn">
+                <div>
+                  <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                    <Icon name="footprints" className="w-4 h-4 text-emerald-400" /> Activité & Hydratation
+                  </h2>
+                  <p className="text-xs text-slate-400">Suivi quotidien des pas et de l'eau</p>
+                </div>
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+                  <div className="flex justify-between items-center">
+                    <span className="text-xs text-slate-300 font-bold">Pas du jour :</span>
+                    <span className="text-xl font-black font-mono text-emerald-400">{stepCount.toLocaleString('fr-FR')}</span>
+                  </div>
+                  <div className="flex gap-2">
+                    <button onClick={() => updateData({ stepCount: stepCount + 1000 })} className="flex-1 bg-slate-950 border border-slate-800 py-2 rounded-xl text-xs font-bold">+1 000</button>
+                    <button onClick={() => updateData({ stepCount: stepCount + 5000 })} className="flex-1 bg-slate-950 border border-slate-800 py-2 rounded-xl text-xs font-bold">+5 000</button>
+                    <button onClick={() => updateData({ stepCount: stepCount + 10000 })} className="flex-1 bg-slate-950 border border-emerald-500/30 text-emerald-300 py-2 rounded-xl font-bold text-xs">+10 000</button>
+                  </div>
+                </div>
+
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+                  <div className="flex justify-between items-center text-xs">
+                    <span className="font-bold text-slate-200">Hydratation</span>
+                    <span className="font-mono text-cyan-400 font-bold">{(waterIntake / 1000).toFixed(2)}L / 2.5L</span>
+                  </div>
+                  <div className="w-full bg-slate-950 h-3 rounded-full overflow-hidden p-0.5 border border-slate-800">
+                    <div className="bg-gradient-to-r from-cyan-400 to-blue-500 h-full rounded-full transition-all" style={{ width: `${Math.min(100, (waterIntake / 2500)*100)}%` }} />
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button onClick={() => updateData({ waterIntake: Math.min(4000, waterIntake + 250) })} className="bg-slate-950 text-cyan-300 py-2 rounded-xl text-xs font-bold border border-cyan-500/30">+250ml</button>
+                    <button onClick={() => updateData({ waterIntake: Math.min(4000, waterIntake + 500) })} className="bg-slate-950 text-cyan-300 py-2 rounded-xl text-xs font-bold border border-cyan-500/30">+500ml</button>
+                    <button onClick={() => updateData({ waterIntake: Math.min(4000, waterIntake + 750) })} className="bg-slate-950 text-cyan-300 py-2 rounded-xl text-xs font-bold border border-cyan-500/30">+750ml</button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 6: CORPS & OBJECTIFS */}
+            {activeTab === 'measurements' && (
+              <div className="space-y-4 animate-fadeIn">
+                <div>
+                  <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                    <Icon name="ruler" className="w-4 h-4 text-pink-400" /> Corps & Objectifs Macros
+                  </h2>
+                  <p className="text-xs text-slate-400">Personnalise tes cibles pour {activeProfile.name}</p>
+                </div>
+
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col items-center shadow-lg">
+                  <svg viewBox="0 0 200 300" className="w-full max-w-[120px] mx-auto h-auto drop-shadow-2xl my-2">
+                    <defs>
+                      <linearGradient id="bodyGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                        <stop offset="0%" stopColor="#F472B6" />
+                        <stop offset="100%" stopColor="#C084FC" />
+                      </linearGradient>
+                    </defs>
+                    <circle cx="100" cy="40" r="18" fill="url(#bodyGrad)" opacity="0.9" />
+                    <path d="M 82 70 L 118 70 C 125 100 130 140 130 150 C 140 190 135 210 135 210 L 65 210 C 65 210 60 190 70 150 C 70 140 75 100 82 70 Z" fill="url(#bodyGrad)" opacity="0.85" />
+                    <path d="M 82 70 C 60 75 50 100 50 140" stroke="url(#bodyGrad)" strokeWidth="6" strokeLinecap="round" fill="none" />
+                    <path d="M 118 70 C 140 75 150 100 150 140" stroke="url(#bodyGrad)" strokeWidth="6" strokeLinecap="round" fill="none" />
+                    <path d="M 75 200 L 75 280" stroke="url(#bodyGrad)" strokeWidth="10" strokeLinecap="round" fill="none" />
+                    <path d="M 125 200 L 125 280" stroke="url(#bodyGrad)" strokeWidth="10" strokeLinecap="round" fill="none" />
+                  </svg>
+                  <div className="flex items-center gap-2 mt-2">
+                    <span className="text-xs text-slate-400">Poids actuel (kg) :</span>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={weight}
+                      onChange={(e) => updateData({ weight: parseFloat(e.target.value) || 0 })}
+                      className="w-20 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs font-bold text-pink-400 text-center"
+                    />
+                  </div>
+                </div>
+
+                {/* TARGETS EDITOR */}
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+                  <h3 className="text-xs font-bold text-slate-200">Cibles journalières de {activeProfile.name}</h3>
+                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    <div>
+                      <label className="text-[10px] text-slate-400">Calories (kcal)</label>
+                      <input type="number" value={dailyTargets.calories} onChange={(e) => updateData({ dailyTargets: { ...dailyTargets, calories: Number(e.target.value) } })} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white font-bold mt-0.5" />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-slate-400">Protéines (g)</label>
+                      <input type="number" value={dailyTargets.protein} onChange={(e) => updateData({ dailyTargets: { ...dailyTargets, protein: Number(e.target.value) } })} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white font-bold mt-0.5" />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-slate-400">Glucides (g)</label>
+                      <input type="number" value={dailyTargets.carbs} onChange={(e) => updateData({ dailyTargets: { ...dailyTargets, carbs: Number(e.target.value) } })} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white font-bold mt-0.5" />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-slate-400">Lipides (g)</label>
+                      <input type="number" value={dailyTargets.fat} onChange={(e) => updateData({ dailyTargets: { ...dailyTargets, fat: Number(e.target.value) } })} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white font-bold mt-0.5" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 7: BILAN */}
+            {activeTab === 'summary' && (
+              <div className="space-y-4 animate-fadeIn">
+                <div>
+                  <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                    <Icon name="trophy" className="w-4 h-4 text-amber-400" /> Bilan de {activeProfile.name}
+                  </h2>
+                  <p className="text-xs text-slate-400">Synthèse personnelle de tes performances</p>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-1">
+                    <span className="text-[10px] text-slate-400 uppercase font-semibold">Séances Validées</span>
+                    <p className="text-2xl font-black text-pink-400">{Object.keys(completedWorkouts).filter(k => completedWorkouts[k]).length}</p>
+                  </div>
+                  <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-1">
+                    <span className="text-[10px] text-slate-400 uppercase font-semibold">Pas du jour</span>
+                    <p className="text-2xl font-black text-emerald-400">{stepCount.toLocaleString('fr-FR')}</p>
+                  </div>
+                  <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-1">
+                    <span className="text-[10px] text-slate-400 uppercase font-semibold">Repas Calibrés IA</span>
+                    <p className="text-2xl font-black text-purple-400">{calibrationHistory.length}</p>
+                  </div>
+                  <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-1">
+                    <span className="text-[10px] text-slate-400 uppercase font-semibold">Série Active</span>
+                    <p className="text-2xl font-black text-amber-400">{streak} jours</p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+          </main>
+
+          {/* FLOATING GLASSMORPHISM BOTTOM NAVIGATION */}
+          <nav className="fixed bottom-3 left-1/2 -translate-x-1/2 w-[calc(100%-1.5rem)] max-w-[424px] z-40 glass border border-slate-800/90 rounded-2xl py-2 px-1.5 shadow-2xl">
+            <div className={`grid gap-1`} style={{ gridTemplateColumns: `repeat(${navTabs.length}, minmax(0, 1fr))` }}>
+              {navTabs.map((tab) => {
+                const isActive = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`flex flex-col items-center py-1.5 rounded-xl transition-all ${isActive ? 'bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow-md scale-105' : 'text-slate-400 hover:text-slate-200'}`}
+                  >
+                    <Icon name={tab.icon} className="w-4 h-4" />
+                    <span className="text-[9px] font-bold mt-0.5 truncate max-w-full">{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('app'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
