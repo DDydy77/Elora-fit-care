@@ -4,6 +4,12 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>Fit & Care • Espace Personnel</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="EloFit" />
+  <meta name="theme-color" content="#000000" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
     tailwind.config = {
@@ -3764,11 +3770,6 @@ Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactem
         if (changed) window.location.reload();
       }
     });
-
-    window.addEventListener("online", () => {
-      pushToCloud();
-    });
   </script>
-
 </body>
 </html>
