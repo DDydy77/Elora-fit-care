@@ -52,15 +52,26 @@
   <script type="text/babel">
     const { useState, useEffect, useRef, useMemo } = React;
 
-    // --- LUCIDE ICON WRAPPER ---
+    // --- SAFE LUCIDE ICON WRAPPER (NO DOM CONFLICT WITH REACT) ---
     const Icon = ({ name, className = "w-4 h-4" }) => {
-      const ref = useRef(null);
+      const [svgHtml, setSvgHtml] = useState('');
       useEffect(() => {
-        if (window.lucide && ref.current) {
-          window.lucide.createIcons({ root: ref.current.parentNode });
+        if (window.lucide && window.lucide.icons) {
+          const pascalName = name
+            .split('-')
+            .map(part => part.charAt(0).toUpperCase() + part.slice(1))
+            .join('');
+          const iconDef = window.lucide.icons[pascalName] || window.lucide.icons[name];
+          if (iconDef && typeof window.lucide.createElement === 'function') {
+            const el = window.lucide.createElement(iconDef);
+            el.setAttribute('class', className);
+            setSvgHtml(el.outerHTML);
+          }
         }
-      }, [name]);
-      return <i ref={ref} data-lucide={name} className={className}></i>;
+      }, [name, className]);
+
+      if (!svgHtml) return <span className={`inline-block ${className}`} />;
+      return <span className="inline-flex items-center justify-center shrink-0" dangerouslySetInnerHTML={{ __html: svgHtml }} />;
     };
 
     // --- CRYPTO & MULTI-PROFILE ISOLATED STORAGE ---
@@ -572,10 +583,7 @@
         }
       };
 
-      if (!activeProfile || !profileData) {
-        return <ProfileLockScreen onUnlock={(prof) => setActiveProfile(prof)} />;
-      }
-
+      const safeData = profileData || {};
       const {
         nightShifts = [],
         lastPeriodDate = new Date().toISOString().split('T')[0],
@@ -588,11 +596,9 @@
         dailyTargets = { calories: 1850, protein: 115, carbs: 200, fat: 60 },
         completedWorkouts = {},
         streak = 1
-      } = profileData;
+      } = safeData;
 
-      const motivations = activeProfile.presetType === 'elora' ? MOTIVATIONS_ELORA : MOTIVATIONS_CUSTOM;
-
-      // Cycle calculation
+      // Cycle calculation (ALWAYS runs unconditionally before any early return)
       const cycleInfo = useMemo(() => {
         const today = new Date(); today.setHours(0,0,0,0);
         const start = new Date(lastPeriodDate); start.setHours(0,0,0,0);
@@ -604,10 +610,10 @@
         return { day: currentDay, name: 'Phase Lutéale 🌙', subtitle: 'Progestérone Élevée & SPM', color: 'from-indigo-600 to-purple-800', badgeBg: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40' };
       }, [lastPeriodDate, cycleLength]);
 
-      // Schedule Mapping
+      // Schedule Mapping (ALWAYS runs unconditionally)
       const scheduleMapping = useMemo(() => {
         const mapping = {};
-        const workoutKeys = activeProfile.presetType === 'andy'
+        const workoutKeys = activeProfile?.presetType === 'andy'
           ? ['pecs_epaules', 'dos_posture', 'jambes_quads', 'pecs_epaules', 'jambes_ischios']
           : ['jambes_quads', 'dos_posture', 'jambes_ischios', 'pecs_epaules', 'cardio_recup'];
         const daysToMap = calendarView === 'month'
@@ -625,10 +631,7 @@
           }
         });
         return mapping;
-      }, [viewDate, calendarView, nightShifts, activeProfile.presetType]);
-
-      const currentSchedule = scheduleMapping[selectedDateStr];
-      const activeWorkout = currentSchedule && currentSchedule.type === 'WORKOUT' ? WORKOUT_DATABASE[currentSchedule.workoutId] : null;
+      }, [viewDate, calendarView, nightShifts, activeProfile?.presetType]);
 
       const nutritionTotals = useMemo(() => {
         return mealLogs.reduce((acc, m) => ({
@@ -638,6 +641,14 @@
           fat: acc.fat + (Number(m.fat) || 0)
         }), { calories: 0, protein: 0, carbs: 0, fat: 0 });
       }, [mealLogs]);
+
+      if (!activeProfile || !profileData) {
+        return <ProfileLockScreen onUnlock={(prof) => setActiveProfile(prof)} />;
+      }
+
+      const motivations = activeProfile.presetType === 'elora' ? MOTIVATIONS_ELORA : MOTIVATIONS_CUSTOM;
+      const currentSchedule = scheduleMapping[selectedDateStr];
+      const activeWorkout = currentSchedule && currentSchedule.type === 'WORKOUT' ? WORKOUT_DATABASE[currentSchedule.workoutId] : null;
 
       // --- GEMINI PHOTO HANDLERS & CALIBRATION LOOP ---
       const handlePhotoSelected = async (e) => {
