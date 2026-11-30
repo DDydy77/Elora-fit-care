@@ -1292,6 +1292,12 @@
       const [plateBuilderItems, setPlateBuilderItems] = useState([]);
       const [plateName, setPlateName] = useState('');
 
+      const [photoPreviewUrl, setPhotoPreviewUrl] = useState('');
+      const [photoPayload, setPhotoPayload] = useState(null);
+      const [isAnalyzingPhoto, setIsAnalyzingPhoto] = useState(false);
+      const [geminiApiKey, setGeminiApiKey] = useState(() => localStorage.getItem('lolofit_gemini_api_key') || '');
+      const photoInputRef = useRef(null);
+
       const [barcodeInput, setBarcodeInput] = useState('');
       const [isSearchingBarcode, setIsSearchingBarcode] = useState(false);
       const [newProductDraft, setNewProductDraft] = useState({
@@ -1590,6 +1596,109 @@
         setBarcodeInput('');
         setAiError('');
         triggerConfetti();
+      };
+
+      const handleSelectMealPhoto = async (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        setAiError('');
+        setAiMealDraft(null);
+        try {
+          const compressed = await compressImageToBase64(file, 900);
+          setPhotoPreviewUrl(compressed.previewUrl);
+          setPhotoPayload({ base64: compressed.base64, mimeType: compressed.mimeType });
+        } catch {
+          setAiError("Impossible de charger cette photo. Essaie avec une autre image.");
+        }
+      };
+
+      const handleEstimateMealFromPhoto = async () => {
+        if (!photoPayload) return;
+        setIsAnalyzingPhoto(true);
+        setAiError('');
+        try {
+          const cleanKey = geminiApiKey.trim();
+          if (cleanKey) {
+            localStorage.setItem('lolofit_gemini_api_key', cleanKey);
+          }
+
+          if (cleanKey) {
+            const prompt = `Analyse cette photo de plat/repas et estime les valeurs nutritionnelles totales de la portion visible.
+Réponds UNIQUEMENT avec un objet JSON strict sans markdown autour, avec exactement ces clés :
+{"name":"nom court du plat en français","calories":nombre_entier,"protein":nombre_entier,"carbs":nombre_entier,"fat":nombre_entier,"notes":"courte explication des portions estimées"}`;
+
+            const resp = await fetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cleanKey)}`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  contents: [{
+                    parts: [
+                      { text: prompt },
+                      { inline_data: { mime_type: photoPayload.mimeType, data: photoPayload.base64 } }
+                    ]
+                  }]
+                })
+              }
+            );
+            const data = await resp.json();
+            if (!resp.ok) {
+              throw new Error(data?.error?.message || "Erreur lors de l'appel à l'API Gemini.");
+            }
+            const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+            const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+            if (!jsonMatch) {
+              throw new Error("Réponse IA inattendue. Vérifie la clé ou ajuste manuellement.");
+            }
+            const parsed = JSON.parse(jsonMatch[0]);
+            const est = {
+              name: String(parsed.name || 'Plat estimé par photo'),
+              calories: Math.max(0, Math.round(Number(parsed.calories) || 0)),
+              protein: Math.max(0, Math.round(Number(parsed.protein) || 0)),
+              carbs: Math.max(0, Math.round(Number(parsed.carbs) || 0)),
+              fat: Math.max(0, Math.round(Number(parsed.fat) || 0)),
+              notes: String(parsed.notes || 'Estimation générée depuis la photo.')
+            };
+            setAiMealDraft(est);
+            setManualMeal({
+              name: est.name,
+              calories: String(est.calories),
+              protein: String(est.protein),
+              carbs: String(est.carbs),
+              fat: String(est.fat)
+            });
+            updateData(prev => ({
+              ...prev,
+              calibrationHistory: [
+                { id: Date.now().toString(), date: new Date().toISOString(), ...est },
+                ...(prev.calibrationHistory || [])
+              ]
+            }));
+          } else {
+            // Estimation locale de secours si aucune clé API n'est renseignée : pré-remplit un brouillon modifiable
+            const fallback = {
+              name: 'Repas analysé (photo)',
+              calories: 520,
+              protein: 36,
+              carbs: 52,
+              fat: 16,
+              notes: 'Estimation par défaut (ajoute une clé Gemini API ou ajuste les champs ci-dessous).'
+            };
+            setAiMealDraft(fallback);
+            setManualMeal({
+              name: fallback.name,
+              calories: String(fallback.calories),
+              protein: String(fallback.protein),
+              carbs: String(fallback.carbs),
+              fat: String(fallback.fat)
+            });
+          }
+        } catch (err) {
+          setAiError(err.message || "Erreur d'analyse photo.");
+        } finally {
+          setIsAnalyzingPhoto(false);
+        }
       };
 
       const navTabs = [
@@ -1927,27 +2036,34 @@
                   <MacroRing value={nutritionTotals.fat} max={dailyTargets.fat} label="Lipides" unit="g" strokeColor="#10b981" textColor="text-emerald-400" />
                 </div>
 
-                <div className="grid grid-cols-3 gap-1.5 bg-slate-900 p-1.5 rounded-2xl border border-slate-800">
+                <div className="grid grid-cols-4 gap-1 bg-slate-900 p-1.5 rounded-2xl border border-slate-800">
                   <button
-                    onClick={() => setNutritionMode('builder')}
-                    className={`py-2 px-2 rounded-xl text-[11px] font-extrabold flex items-center justify-center gap-1 transition ${nutritionMode === 'builder' ? 'bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}
+                    onClick={() => { setNutritionMode('builder'); setAiError(''); }}
+                    className={`py-2 px-1.5 rounded-xl text-[10px] font-extrabold flex items-center justify-center gap-1 transition ${nutritionMode === 'builder' ? 'bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}
                   >
                     <Icon name="search" className="w-3.5 h-3.5" />
-                    <span>Composer</span>
+                    <span className="truncate">Composer</span>
                   </button>
                   <button
-                    onClick={() => setNutritionMode('scanner')}
-                    className={`py-2 px-2 rounded-xl text-[11px] font-extrabold flex items-center justify-center gap-1 transition ${nutritionMode === 'scanner' ? 'bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}
+                    onClick={() => { setNutritionMode('photo'); setAiError(''); }}
+                    className={`py-2 px-1.5 rounded-xl text-[10px] font-extrabold flex items-center justify-center gap-1 transition ${nutritionMode === 'photo' ? 'bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}
+                  >
+                    <Icon name="camera" className="w-3.5 h-3.5" />
+                    <span className="truncate">Photo Plat</span>
+                  </button>
+                  <button
+                    onClick={() => { setNutritionMode('scanner'); setAiError(''); }}
+                    className={`py-2 px-1.5 rounded-xl text-[10px] font-extrabold flex items-center justify-center gap-1 transition ${nutritionMode === 'scanner' ? 'bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}
                   >
                     <Icon name="scan-barcode" className="w-3.5 h-3.5" />
-                    <span>+ Produit Paquet</span>
+                    <span className="truncate">+ Paquet</span>
                   </button>
                   <button
-                    onClick={() => setNutritionMode('manual')}
-                    className={`py-2 px-2 rounded-xl text-[11px] font-extrabold flex items-center justify-center gap-1 transition ${nutritionMode === 'manual' ? 'bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}
+                    onClick={() => { setNutritionMode('manual'); setAiError(''); }}
+                    className={`py-2 px-1.5 rounded-xl text-[10px] font-extrabold flex items-center justify-center gap-1 transition ${nutritionMode === 'manual' ? 'bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}
                   >
                     <Icon name="edit-3" className="w-3.5 h-3.5" />
-                    <span>Ajout Libre</span>
+                    <span className="truncate">Libre</span>
                   </button>
                 </div>
 
@@ -2138,6 +2254,135 @@
                           </div>
                         ))}
                       </div>
+                    </div>
+                  </div>
+                )}
+
+                {nutritionMode === 'photo' && (
+                  <div className="bg-slate-900 border border-pink-500/30 rounded-2xl p-4 space-y-3.5 animate-fadeIn shadow-lg">
+                    <div>
+                      <h3 className="text-xs font-extrabold text-white flex items-center gap-1.5">
+                        <Icon name="camera" className="w-4 h-4 text-pink-400" /> Estimation auto par photo du plat
+                      </h3>
+                      <p className="text-[10px] text-slate-400 mt-0.5">
+                        Prends ou importe une photo du plat pour remplir automatiquement le nom et les macros, puis ajuste si besoin.
+                      </p>
+                    </div>
+
+                    <div>
+                      <label className="text-[10px] text-slate-400 block mb-1">Clé Gemini API (optionnel, enregistrée localement)</label>
+                      <input
+                        type="password"
+                        value={geminiApiKey}
+                        onChange={(e) => {
+                          setGeminiApiKey(e.target.value);
+                          localStorage.setItem('lolofit_gemini_api_key', e.target.value);
+                        }}
+                        placeholder="AIza..."
+                        className="w-full bg-slate-950 border border-slate-800 focus:border-pink-500 rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none"
+                      />
+                    </div>
+
+                    <input
+                      ref={photoInputRef}
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onChange={handleSelectMealPhoto}
+                      className="hidden"
+                    />
+
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => photoInputRef.current && photoInputRef.current.click()}
+                        className="flex-1 bg-slate-950 hover:bg-slate-800 border border-pink-500/40 text-pink-300 font-bold text-xs py-2.5 px-3 rounded-xl flex items-center justify-center gap-1.5 transition"
+                      >
+                        <Icon name="camera" className="w-4 h-4" />
+                        <span>{photoPreviewUrl ? 'Changer la photo' : 'Choisir / Prendre photo'}</span>
+                      </button>
+                      {photoPreviewUrl && (
+                        <button
+                          type="button"
+                          onClick={handleEstimateMealFromPhoto}
+                          disabled={isAnalyzingPhoto}
+                          className="bg-gradient-to-r from-pink-500 to-purple-600 hover:opacity-95 text-white font-extrabold text-xs py-2.5 px-3.5 rounded-xl shadow-md transition active:scale-95 disabled:opacity-50"
+                        >
+                          {isAnalyzingPhoto ? 'Analyse...' : 'Analyser le plat'}
+                        </button>
+                      )}
+                    </div>
+
+                    {photoPreviewUrl && (
+                      <div className="relative rounded-2xl overflow-hidden border border-slate-800 bg-slate-950">
+                        <img src={photoPreviewUrl} alt="Aperçu du plat" className="w-full max-h-48 object-cover" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPhotoPreviewUrl('');
+                            setPhotoPayload(null);
+                            setAiMealDraft(null);
+                          }}
+                          className="absolute top-2 right-2 bg-slate-950/80 text-slate-200 hover:text-rose-400 p-1.5 rounded-xl border border-slate-700"
+                        >
+                          <Icon name="x" className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+
+                    {aiMealDraft?.notes && (
+                      <div className="bg-pink-950/30 border border-pink-500/30 rounded-xl p-2.5 text-[11px] text-pink-200">
+                        {aiMealDraft.notes}
+                      </div>
+                    )}
+
+                    {aiError && (
+                      <div className="bg-amber-950/50 border border-amber-500/40 rounded-xl p-2.5 text-[11px] text-amber-200">
+                        {aiError}
+                      </div>
+                    )}
+
+                    <div className="space-y-2.5 pt-2 border-t border-slate-800">
+                      <span className="text-[10px] font-bold text-slate-300 uppercase block">
+                        Champs pré-remplis / à calibrer :
+                      </span>
+                      <input
+                        type="text"
+                        placeholder="Nom du plat détecté ou saisi"
+                        value={manualMeal.name}
+                        onChange={(e) => setManualMeal({ ...manualMeal, name: e.target.value })}
+                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-100"
+                      />
+                      <div className="grid grid-cols-4 gap-2">
+                        <div>
+                          <label className="text-[10px] text-slate-400 block mb-0.5">Kcal</label>
+                          <input type="number" placeholder="0" value={manualMeal.calories} onChange={(e) => setManualMeal({ ...manualMeal, calories: e.target.value })} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-white font-bold" />
+                        </div>
+                        <div>
+                          <label className="text-[10px] text-pink-400 block mb-0.5">Prot (g)</label>
+                          <input type="number" placeholder="0" value={manualMeal.protein} onChange={(e) => setManualMeal({ ...manualMeal, protein: e.target.value })} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-white font-bold" />
+                        </div>
+                        <div>
+                          <label className="text-[10px] text-amber-400 block mb-0.5">Gluc (g)</label>
+                          <input type="number" placeholder="0" value={manualMeal.carbs} onChange={(e) => setManualMeal({ ...manualMeal, carbs: e.target.value })} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-white font-bold" />
+                        </div>
+                        <div>
+                          <label className="text-[10px] text-emerald-400 block mb-0.5">Lip (g)</label>
+                          <input type="number" placeholder="0" value={manualMeal.fat} onChange={(e) => setManualMeal({ ...manualMeal, fat: e.target.value })} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-white font-bold" />
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          saveMealWithCalibration();
+                          setPhotoPreviewUrl('');
+                          setPhotoPayload(null);
+                        }}
+                        className="w-full bg-gradient-to-r from-pink-500 to-purple-600 hover:opacity-95 text-white text-xs font-extrabold py-3 rounded-xl transition shadow-lg flex items-center justify-center gap-1.5"
+                      >
+                        <Icon name="check" className="w-4 h-4" />
+                        <span>+ Ajouter au Journal du jour</span>
+                      </button>
                     </div>
                   </div>
                 )}
