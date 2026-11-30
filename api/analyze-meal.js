@@ -1,3 +1,5 @@
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Méthode non autorisée' });
@@ -15,11 +17,11 @@ export default async function handler(req, res) {
     }
 
     const historyPrompt = calibrationHistory.length > 0
-      ? `\nHistorique de calibration de l'utilisateur (adapte tes portions à ces références réelles) :\n` +
+      ? `\nHistorique de calibration de l'utilisateur :\n` +
         calibrationHistory.map(h => `- ${h.mealName}: ${h.realKcal} kcal, ${h.realProt}g P, ${h.realCarb}g G, ${h.realFat}g L (${h.note || ''})`).join('\n')
       : '';
 
-    const prompt = `Analyse cette photo de repas et estime ses valeurs nutritionnelles en JSON strict uniquement (sans markdown, sans texte autour).
+    const prompt = `Analyse cette photo de repas et estime ses valeurs nutritionnelles en JSON strict uniquement (sans markdown).
 Objectif profil : ${profileGoal}
 Précision utilisateur : ${userNote || 'Aucune'}
 ${historyPrompt}
@@ -32,12 +34,19 @@ Format JSON attendu :
   "tip": "Conseil nutritionnel court adapté à l'objectif"
 }`;
 
-    const models = ['gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-3.8-flash'];
+    const models = [
+      'gemini-2.5-flash-lite',
+      'gemini-2.5-flash',
+      'gemini-2.0-flash',
+      'gemini-2.0-flash-lite',
+      'gemini-1.5-flash'
+    ];
     let lastError = 'Aucun modèle disponible';
 
-    for (const model of models) {
+    for (let i = 0; i < models.length; i++) {
+      const model = models[i];
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 12000);
+      const timer = setTimeout(() => controller.abort(), 14000);
       try {
         const response = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
@@ -59,23 +68,25 @@ Format JSON attendu :
         clearTimeout(timer);
         const data = await response.json();
         if (!response.ok) {
-          lastError = data?.error?.message || `Erreur HTTP ${response.status} sur ${model}`;
+          lastError = `${model}: ${data?.error?.message || response.status}`;
+          if (i < models.length - 1) await sleep(1500);
           continue;
         }
         const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
         if (!rawText) {
-          lastError = `Réponse vide de ${model}`;
+          lastError = `${model}: réponse vide`;
           continue;
         }
         const parsed = JSON.parse(rawText.replace(/```json|```/g, '').trim());
         return res.status(200).json(parsed);
       } catch (err) {
         clearTimeout(timer);
-        lastError = err.name === 'AbortError' ? `Délai dépassé sur ${model}` : err.message;
+        lastError = `${model}: ${err.name === 'AbortError' ? 'timeout' : err.message}`;
+        if (i < models.length - 1) await sleep(1500);
       }
     }
 
-    return res.status(503).json({ error: `Tous les modèles sont occupés (${lastError}). Réessaie dans 10s.` });
+    return res.status(503).json({ error: `Serveurs Google saturés (${lastError}). Réessaie dans 15s.` });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }

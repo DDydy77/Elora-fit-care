@@ -1449,6 +1449,25 @@
         }), { grams: 0, kcal: 0, prot: 0, carbs: 0, fat: 0 });
       }, [plateBuilderItems]);
 
+      const stopBarcodeCamera = () => {
+        try {
+          if (zxingReaderRef.current && typeof zxingReaderRef.current.reset === 'function') {
+            zxingReaderRef.current.reset();
+          }
+        } catch {}
+        zxingReaderRef.current = null;
+
+        if (scanStreamRef.current) {
+          scanStreamRef.current.getTracks().forEach(t => t.stop());
+          scanStreamRef.current = null;
+        }
+        if (barcodeVideoRef.current) {
+          barcodeVideoRef.current.srcObject = null;
+        }
+        setIsCameraScanning(false);
+        setCameraStatusMsg('');
+      };
+
       useEffect(() => {
         if (nutritionMode !== 'scanner') {
           stopBarcodeCamera();
@@ -1546,24 +1565,6 @@
         triggerConfetti();
       };
 
-      const stopBarcodeCamera = () => {
-        try {
-          if (zxingReaderRef.current && typeof zxingReaderRef.current.reset === 'function') {
-            zxingReaderRef.current.reset();
-          }
-        } catch {}
-        zxingReaderRef.current = null;
-
-        if (scanStreamRef.current) {
-          scanStreamRef.current.getTracks().forEach(t => t.stop());
-          scanStreamRef.current = null;
-        }
-        if (barcodeVideoRef.current) {
-          barcodeVideoRef.current.srcObject = null;
-        }
-        setIsCameraScanning(false);
-        setCameraStatusMsg('');
-      };
 
       const triggerBarcodeLookupWithCode = async (rawCode) => {
         const cleaned = String(rawCode || '').replace(/\D/g, '');
